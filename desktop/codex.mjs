@@ -1,12 +1,12 @@
 import { spawn } from 'node:child_process';
 import { existsSync, readdirSync, statSync } from 'node:fs';
-import { delimiter, isAbsolute, join } from 'node:path';
+import { delimiter, isAbsolute, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 
 const disabled = ['apps', 'plugins', 'computer_use', 'shell_tool', 'unified_exec', 'hooks',
   'multi_agent', 'multi_agent_v2', 'skill_mcp_dependency_install'];
 const args = [
-  'app-server', '--stdio', '-c', 'mcp_servers={}', '-c', 'mcp_servers.node_repl.enabled=false',
+  'app-server', '--stdio', '-c', 'thread_unload_delay_secs=0', '-c', 'mcp_servers={}', '-c', 'mcp_servers.node_repl.enabled=false',
   '-c', 'web_search="disabled"', ...disabled.flatMap(feature => ['--disable', feature]),
 ];
 const filter = { currentAccountOnly: true, modelProviders: [], sourceKinds: ['cli', 'vscode', 'appServer'] };
@@ -69,7 +69,12 @@ async function withServer(work, signal) {
     while (true) {
       const message = await next();
       if (message.id !== id) continue;
-      if (message.error) throw new Error('Codex 请求失败：' + method);
+      if (message.error) {
+        if (method === 'thread/resume' && /already has an active writer/i.test(message.error.message)) {
+          throw busyThread();
+        }
+        throw new Error('Codex 请求失败：' + method);
+      }
       if (method === 'turn/start') activeTurn = { threadId: params.threadId, turnId: message.result.turn.id };
       return message.result;
     }
@@ -98,6 +103,7 @@ export async function list() {
     const { data } = await call('thread/list', { ...filter, limit: 100, sortKey: 'updated_at' });
     return data.map(thread => ({
       id: thread.id,
+      cwd: thread.cwd,
       title: visibleText(thread.name || thread.preview).replace(/\s+/g, ' ').slice(0, 120) || 'Codex',
       updatedAt: thread.updatedAt * 1000,
     }));
@@ -134,15 +140,25 @@ export async function read(id) {
   });
 }
 
-export async function send(id, text, onDelta, signal) {
+function busyThread() {
+  return Object.assign(new Error('Codex 桌面端或其他进程正在占用此会话。请释放后重试，或从已保存的上下文创建分支。'),
+    { code: 'CODEX_BUSY' });
+}
+
+export async function send(id, text, onDelta, signal, _model, cwd, fork = false) {
   return withServer(async (call, next, workspace) => {
     const policy = { sandbox: 'read-only', approvalPolicy: 'never' };
     const original = id == null ? null : await checkThread(call, id);
-    if (original?.status?.type === 'active') throw new Error('Codex 会话正在使用中');
+    if (!fork && original?.status?.type === 'active') throw busyThread();
+    const target = original ? original.cwd : cwd || workspace;
+    if (!target || !existsSync(target)) throw new Error('Codex 工作目录不可用，请检查项目路径。');
     const result = original
-      ? await call('thread/resume', { ...policy, threadId: id, cwd: original.cwd, excludeTurns: true })
-      : await call('thread/start', { ...policy, cwd: workspace });
+      ? await call(fork ? 'thread/fork' : 'thread/resume', { ...policy, threadId: id, cwd: target, excludeTurns: true })
+      : await call('thread/start', { ...policy, cwd: target });
     const threadId = result.thread.id;
+    if ((original && (threadId === id) === fork) || resolve(result.cwd).toLowerCase() !== resolve(target).toLowerCase()) {
+      throw new Error('Codex 未确认指定会话或工作目录，消息未发送。');
+    }
     const mcp = await call('mcpServerStatus/list', {});
     if (result.sandbox.type !== 'readOnly' || result.sandbox.networkAccess || result.approvalPolicy !== 'never'
       || mcp.nextCursor || mcp.data.some(server => Object.keys(server.tools).length)) {
@@ -167,6 +183,8 @@ export async function send(id, text, onDelta, signal) {
       }
       if (method === 'turn/completed') {
         if (params.turn.status !== 'completed' || !answer) throw new Error('Codex 未完成回复');
+        // Release our own writer before the next request starts another app-server.
+        await call('thread/unsubscribe', { threadId }).catch(() => {});
         return { id: threadId, text: answer };
       }
     }

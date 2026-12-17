@@ -1,6 +1,15 @@
 # Relay
 
-单用户网页工作台，支持 Codex、Claude Cage 和 Antigravity。浏览器可以新建、读取、续聊，也可选择一条消息或把当前加载的多轮消息转成目标会话的草稿。用户确认后才发送。长会话受客户端的历史读取范围和 32,000 字符输入上限约束。
+单用户网页工作台，支持 Codex、Claude Cage 和 Antigravity。可将单条或已加载的多轮消息转为目标会话的草稿，用户确认后才发送。长会话受客户端的历史读取范围和 32,000 字符输入上限约束。
+
+## 项目与续聊
+
+新会话在输入框上方选择工作目录，侧栏按项目筛选。已有会话沿用原目录，不允许从网页修改；没有本地目录信息的会话显示“目录未知”。选择目录不会授予模型文件编辑或命令执行权限。
+
+- Windows 端从 `RELAY_WORKSPACE`、其下 `projects` 的一级子目录、Codex 保存的项目及各客户端近期会话中找出可用目录。可在本机 `.env` 中用 `RELAY_PROJECTS` 增补目录，多个绝对路径以分号分隔。修改配置后重启连接器。浏览器只提交项目编号，连接器在发送前重新校验。
+- Codex 优先续聊原会话。其他进程持有写锁时保留草稿，可待原会话释放后重发，或选择“在分支中发送”。分支从已保存的上下文继续，不会写入原会话。
+- Claude Cage 仅列出虚拟机内可用的共享挂载目录。Desktop 指 Claude Desktop 的 Code 会话，不含普通 Chat。仅在能唯一确定本地账户目录时展示 Desktop 索引；可读取直接关联的本地历史片段，不能直接向 Desktop 发送。新建及 CLI 续聊使用虚拟机内独立的 Claude Code CLI，须单独登录。CLI 状态不代表 Desktop 状态。
+- Antigravity 桌面历史首次发送时会带入最近上下文，生成 CLI 分支。CLI 会话可以原地续聊。
 
 ## 日常使用
 
@@ -27,7 +36,7 @@ Start-ScheduledTask -TaskName 'Prompt Relay Desktop'
 - 可信局域网使用 `http://<服务器 IPv4>:18444/`。HTTP 模式用 TweetNaCl box 加密每个 API 请求和响应，登录用一次性随机挑战，令牌只在当前标签页的 sessionStorage 中保存。页面脚本及公钥通过 HTTP 加载，主动攻击者可以替换它们。跨越不受信任的网络时使用已验证证书的 HTTPS。
 - HTTPS 使用 `https://<服务器 IPv4>:18443/`。浏览器需信任签发该证书的机构。
 - Windows 本机可用 `http://127.0.0.1:18444/`。本机代理将请求转到核验证书的 HTTPS 服务。
-- 网页显示离线时检查 Windows 任务、SSH 连接及服务日志。Claude Cage 登录失效需在虚拟机内运行 Claude Code 的 `/login`。Antigravity 桌面历史在首次发送时会带入最近上下文，生成一个 CLI 分支。
+- 网页显示离线时检查 Windows 任务、SSH 连接及服务日志。独立 Claude Code CLI 登录失效可在虚拟机内运行 Claude Code 的 `/login`。
 
 ## 新部署
 

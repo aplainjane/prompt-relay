@@ -115,7 +115,11 @@ input::placeholder, textarea::placeholder { color: #858b93; }
 }
 .search { margin: 12px 0; flex-shrink: 0; }
 .search svg { width: 16px; }
-.list-label { font-size: 12px; color: var(--muted); padding: 8px; }
+.list-label { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--muted); padding: 0 4px 5px 8px; }
+select { cursor: pointer; color: inherit; min-width: 0; text-overflow: ellipsis; border: 0; background: transparent; font: inherit; }
+select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+select:disabled { cursor: default; opacity: 1; }
+#project-filter { padding: 6px 0; max-width: 70%; color: var(--ink); }
 #sessions, #targets { overflow-y: auto; min-height: 72px; flex: 1; scrollbar-width: thin; }
 .entry { width: 100%; padding: 9px; justify-content: start; color: #333a41; }
 .entry span, header h1 { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: left; }
@@ -152,8 +156,17 @@ article { margin: 25px 0; overflow-wrap: anywhere; }
 @keyframes blink { 50% { opacity: .25; } }
 #bottom { position: relative; padding-top: 10px; padding-bottom: calc(24px + env(safe-area-inset-bottom)); }
 #warning { margin: 0 0 8px; max-height: 15dvh; overflow: auto; }
+#fork { color: var(--accent); background: var(--soft); font-size: 13px; padding: 8px 12px; margin: 0 0 8px; }
+#fork svg { width: 16px; height: 16px; }
 #size-warning, #transfer-range { margin: 0 0 8px; font-size: 13px; color: #845615; }
-#model { margin-bottom: 9px; padding: 6px 9px; color: var(--accent); background: var(--soft); border: 0; border-radius: 6px; font: inherit; }
+.chat-options, .project-label { display: flex; align-items: center; min-width: 0; gap: 6px; }
+.chat-options { color: var(--muted); margin-bottom: 8px; font-size: 13px; }
+.chat-options svg { width: 15px; height: 15px; }
+.project-label { white-space: nowrap; }
+#project { padding: 7px 0; color: var(--ink); max-width: 100%; }
+#project:disabled { appearance: none; -webkit-text-fill-color: var(--ink); }
+#project-path { font-size: 12px; line-height: 1.5; max-height: 36px; overflow-y: auto; overflow-wrap: anywhere; color: var(--muted); margin: -5px 0 9px; }
+#model { margin-left: auto; flex-shrink: 0; max-width: 48%; padding: 6px 9px; color: var(--accent); background: var(--soft); border-radius: 6px; }
 #jump { position: absolute; bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%); background: white; border: 1px solid var(--line); border-radius: 50%; box-shadow: 0 3px 10px #0001; }
 #compose {
   display: flex;

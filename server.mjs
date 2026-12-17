@@ -123,7 +123,7 @@ const channel = socketServer(sock => {
       return;
     }
     release(message.key);
-    if (message.error) return fail(res,502,message.error);
+    if (message.error) return json(res,502,{error:message.error,code:message.code});
     json(res,200,message.result);
   });
 });
@@ -198,11 +198,17 @@ async function handle(req,res) {
   if (!action) return fail(res,404,'无此接口。');
   const app = action==='send'?body.app:url.searchParams.get('app');
   const id = action==='send'?body.id:url.searchParams.get('id');
-  if (!allowedApps.has(app) || (id!=null && (typeof id!=='string' || id.length>140)) || (action==='read' && !id)) {
+  if (!allowedApps.has(app) || (id!=null && (typeof id!=='string' || !id || id.length>140)) || (action==='read' && !id)) {
     return fail(res,400,'会话参数有误。');
   }
   if (action==='send' && (typeof body.text!=='string' || !body.text.trim() || body.text.length>32000)) {
     return fail(res,400,'请发送 1 至 32000 个字符。');
+  }
+  const projectId = action === 'send' && body.projectId !== '' ? body.projectId : undefined;
+  const fork = action === 'send' && body.fork === true;
+  if ((projectId != null && (id || typeof projectId !== 'string' || !/^[a-f0-9]{24}$/.test(projectId))) ||
+      (fork && (app !== 'codex' || !id)) || (action === 'send' && ('cwd' in body || 'path' in body))) {
+    return fail(res,400,'会话与项目参数不匹配。');
   }
   if (!desktop) return fail(res,503,'本机连接器离线。');
   if (pending.size >= 16) return fail(res,429,'正在处理其他请求，请稍后重试。');
@@ -214,7 +220,7 @@ async function handle(req,res) {
     res.setHeader('Content-Type','application/x-ndjson; charset=utf-8');
     res.flushHeaders();
   }
-  notify({key,action,app,id,text:body.text,model:body.model==='sonnet'?'sonnet':'default'});
+  notify({key,action,app,id,projectId,fork,text:body.text,model:body.model==='sonnet'?'sonnet':'default'});
 }
 const server = httpsServer({
   key:readFileSync('private/key.pem'),cert:readFileSync('private/cert.pem'), minVersion:'TLSv1.2',

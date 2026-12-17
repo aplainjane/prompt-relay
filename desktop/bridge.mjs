@@ -3,6 +3,7 @@ import { createInterface } from 'node:readline';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { listenLocal } from './loopback.mjs';
+import { catalog, selectDirectory } from './projects.mjs';
 import * as codex from './codex.mjs';
 import * as claude from './claude.mjs';
 import * as antigravity from './antigravity.mjs';
@@ -25,21 +26,27 @@ function display(value) {
 
 async function sessions(app) {
   if (listing.has(app)) return listing.get(app);
-  const result = apps.get(app).list().then(rows => {
-    const items = rows.map(row=>({id:row.id,title:display(row.title).slice(0,140),updatedAt:row.updatedAt}));
-    allowed.set(app, new Set(items.map(item => item.id)));
-    return items;
+  const client = apps.get(app);
+  const result = client.list().then(async rows => {
+    const data = await catalog(app, client, rows);
+    allowed.set(app, new Set(data.sessions.map(item => item.id)));
+    return data;
   }).finally(()=>listing.delete(app));
   listing.set(app,result);
   return result;
 }
 
-async function respond({app,id,action,text,model}, delta, signal) {
+async function respond({app,id,action,text,model,projectId,fork = false}, delta, signal) {
   const client = apps.get(app);
   if (!client) throw new Error('客户端无效');
   if (action === 'list') {
-    const rows=await sessions(app);
-    return {sessions:rows,notice:client.notice?.()};
+    const data = await sessions(app);
+    return {
+      sessions: data.sessions.map(row => ({ ...row, title: display(row.title).slice(0,140), note: display(row.note),
+        projectLabel: display(row.projectLabel), projectPath: display(row.projectPath) })),
+      projects: data.projects.map(p => ({ ...p, label: display(p.label), path: display(p.path) })),
+      notice: client.notice?.(),
+    };
   }
   if (action !== 'send' && action !== 'read') throw new Error('无此功能');
   if (id!=null && !allowed.get(app)?.has(id)) {
@@ -53,10 +60,15 @@ async function respond({app,id,action,text,model}, delta, signal) {
     return {messages:messages.filter(m=>['user','assistant'].includes(m.role)).map(m=>({role:m.role,text:display(m.text)}))};
   }
   if (typeof text !== 'string' || !text.trim() || text.length > 32000) throw new Error('消息格式或长度有误');
+  if ((id != null && projectId != null) || (fork && (app !== 'codex' || !id || fork !== true))) {
+    throw new Error('会话与项目参数不匹配');
+  }
   if (busy.has(app)) throw new Error('该客户端有消息正在处理，请等待回复。');
   busy.add(app);
   try {
-    const answer = await client.send(id,text,delta,signal,model);
+    const cwd = id == null ? selectDirectory(app, (await sessions(app)).projects, projectId) : undefined;
+    signal.throwIfAborted();
+    const answer = await client.send(id,text,delta,signal,model,cwd,fork);
     if (!allowed.has(app)) allowed.set(app,new Set());
     allowed.get(app).add(answer.id);
     return {id:answer.id,text:display(answer.text)};
@@ -94,7 +106,8 @@ function connect() {
       reply({result});
     } catch (error) {
       const reason = error?.message || '';
-      reply({error:/[\u4e00-\u9fff]/.test(reason)?display(reason).slice(0,180):'本机客户端暂时无法响应，请确认已登录并刷新。'});
+      reply({code:error?.code==='CODEX_BUSY' ? error.code : undefined,
+        error:/[\u4e00-\u9fff]/.test(reason)?display(reason).slice(0,180):'本机客户端暂时无法响应，请确认已登录并刷新。'});
     } finally {
       requests.delete(key);
     }

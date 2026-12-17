@@ -39,7 +39,12 @@
       <label class="field search">
         <i data-lucide="search"></i><input id="search" type="search" placeholder="搜索会话" aria-label="搜索会话">
       </label>
-      <div class="list-label">最近会话</div>
+      <div class="list-label">
+        最近会话
+        <select id="project-filter" aria-label="按项目筛选会话">
+          <option value="">全部项目</option>
+        </select>
+      </div>
       <div id="sessions"></div>
       <div class="side-foot">
         <span id="connection" role="status">连接中</span>
@@ -67,11 +72,24 @@
       <div id="bottom">
         <button id="jump" aria-label="前往最新消息" title="前往最新消息" hidden><i data-lucide="arrow-down"></i></button>
         <div id="warning" role="alert" hidden></div>
+        <button id="fork" type="button" title="根据当前 Codex 会话建立分支并发送输入框中的消息" hidden>
+          <i data-lucide="git-branch"></i>在分支中发送
+        </button>
         <div id="size-warning" role="status" hidden></div>
-        <select id="model" aria-label="Antigravity 模型" hidden>
-          <option value="default">默认模型</option>
-          <option value="sonnet">Claude Sonnet 5.5</option>
-        </select>
+        <div class="chat-options">
+          <label class="project-label">
+            <i data-lucide="folder"></i>项目
+            <select id="project" aria-label="项目" aria-describedby="project-path">
+              <option value="">客户端默认</option>
+            </select>
+            <span id="project-lock" title="已有会话使用原项目" hidden><i data-lucide="lock-keyhole"></i></span>
+          </label>
+          <select id="model" aria-label="Antigravity 模型" hidden>
+            <option value="default">默认模型</option>
+            <option value="sonnet">Claude Sonnet 5.5</option>
+          </select>
+        </div>
+        <div id="project-path" hidden></div>
         <form id="compose">
           <textarea id="prompt" aria-label="消息" rows="1" placeholder="输入消息"></textarea>
           <button id="send" class="primary" aria-label="发送消息" title="发送消息" disabled><i data-lucide="arrow-up"></i></button>

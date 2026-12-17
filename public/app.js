@@ -11,6 +11,10 @@ const clients = {
 const chat = byId('scroll');
 const input = byId('prompt');
 const dialog = byId('transfer');
+const project = byId('project');
+const projectFilter = byId('project-filter');
+const projectChoices = new Map();
+const projectFilters = new Map();
 const drafts = new Map();
 const pageSize = 40;
 const maxLength = 32000;
@@ -19,11 +23,14 @@ let id = null;
 let authenticated = false;
 let online = false;
 let reading = false;
+let loadingProjects = false;
 let stream = null;
 let readEpoch = 0;
 let listEpoch = 0;
 let statusEpoch = 0;
 let sessions = [];
+let projects = [];
+let activeSession = null;
 let historyRows = [];
 let firstRow = 0;
 let destination = '';
@@ -79,6 +86,8 @@ function updateControls() {
   checkSize();
   byId('forward-chat').disabled = Boolean(stream) || reading || !historyRows.length;
   byId('model').disabled = Boolean(stream);
+  project.disabled = id !== null || Boolean(stream) || loadingProjects;
+  projectFilter.disabled = Boolean(stream);
   byId('stop').hidden = !stream;
   byId('refresh').disabled = Boolean(stream);
   input.readOnly = Boolean(stream);
@@ -96,7 +105,9 @@ function resize() {
 function checkSize() {
   const excess = input.value.length - maxLength;
   setMessage('size-warning', excess > 0 ? '消息上限为 32,000 字，请删减 ' + excess + ' 字。' : '');
-  byId('send').disabled = excess > 0 || !input.value.trim() || reading || !online;
+  byId('send').disabled = excess > 0 || !input.value.trim() || reading || !online || activeSession?.readOnly ||
+    (id === null && (loadingProjects || !project.value));
+  byId('fork').disabled = byId('send').disabled || Boolean(stream);
 }
 
 function setOnline(value) {
@@ -114,9 +125,16 @@ function lock(reason = '') {
   stream?.abort();
   stream = null;
   reading = false;
+  loadingProjects = false;
+  byId('fork').hidden = true;
   app = 'codex';
   id = null;
   sessions = [];
+  projects = [];
+  activeSession = null;
+  projectChoices.clear();
+  projectFilters.clear();
+  renderProjects();
   historyRows = [];
   targetRows = [];
   forwarded = '';
@@ -153,8 +171,14 @@ async function request(path, body, signal) {
   const data = await response.json().catch(() => null);
   if (response.status === 401 && authenticated && path !== 'login') lock('登录已过期，请重新登录。');
   if (response.status === 503) setOnline(false);
-  if (!response.ok || !data) throw new Error(data?.error || '请求未完成，请稍后重试。');
+  if (!response.ok || !data) throw requestError(data);
   return data;
+}
+
+function requestError(data) {
+  const error = new Error(data?.error || '请求未完成，请稍后重试。');
+  error.code = data?.code;
+  return error;
 }
 
 async function status() {
@@ -246,18 +270,60 @@ function setClient(key) {
   }
 }
 
+function projectOptions(select, entries, first, selected, fallback = '') {
+  select.replaceChildren();
+  if (first) select.add(new Option(first, ''));
+  for (const item of entries) {
+    const option = new Option(item.label || item.path || item.id, item.id);
+    option.title = item.path || option.text;
+    select.add(option);
+  }
+  select.value = selected || fallback;
+  if (select.selectedIndex < 0) select.value = fallback;
+  select.title = select.selectedOptions[0].title || first;
+}
+
+function showProjectPath() {
+  const path = projects.find(item => item.id === project.value)?.path || activeSession?.projectPath || '';
+  project.title = path || project.selectedOptions[0].text;
+  setMessage('project-path', path);
+}
+
+function renderProjects() {
+  const all = new Map(projects.map(item => [item.id, item]));
+  for (const row of sessions) {
+    if (row.projectId && !all.has(row.projectId)) {
+      all.set(row.projectId, { id: row.projectId, label: row.projectLabel, path: row.projectPath });
+    }
+  }
+  projectOptions(projectFilter, all.values(), '全部项目', projectFilters.get(app));
+  const current = activeSession?.projectId;
+  if (id !== null) {
+    const details = all.get(current) || { id: current, label: activeSession?.projectLabel };
+    projectOptions(project, current ? [details] : [], current ? '' : activeSession?.projectLabel || '客户端默认', current);
+  } else {
+    const defaultId = projects.find(item => item.default)?.id;
+    const placeholder = loadingProjects ? '正在读取项目…' : '客户端默认';
+    projectOptions(project, projects, defaultId ? '' : placeholder, projectChoices.get(app), defaultId);
+  }
+  byId('project-lock').hidden = id === null;
+  project.disabled = id !== null || Boolean(stream) || loadingProjects;
+  showProjectPath();
+}
+
 function renderList(target = false) {
   const box = byId(target ? 'targets' : 'sessions');
   const query = byId(target ? 'filter' : 'search').value.trim().toLowerCase();
   const rows = target ? targetRows : sessions;
   box.replaceChildren();
   for (const row of rows) {
+    if (!target && projectFilter.value && projectFilter.value !== row.projectId) continue;
     const title = row.title || '未命名会话';
     if (!title.toLowerCase().includes(query)) continue;
     const button = node('button', 'entry');
     button.setAttribute('aria-current', String(!target && row.id === id));
     button.append(node('span', '', title));
-    button.title = title;
+    button.title = row.projectLabel ? row.projectLabel + ' · ' + title : title;
     if (row.updatedAt) {
       const date = new Date(row.updatedAt);
       const fmt = date.toDateString() === new Date().toDateString()
@@ -273,19 +339,30 @@ function renderList(target = false) {
 
 async function loadSessions() {
   const epoch = ++listEpoch;
+  loadingProjects = true;
+  renderProjects();
+  updateControls();
   if (!sessions.length) byId('sessions').replaceChildren(node('div', 'hint', '正在读取会话…'));
   try {
     const data = await request('list?app=' + app);
     if (epoch !== listEpoch) return;
-    sessions = data.sessions;
+    sessions = data.sessions || [];
+    projects = (data.projects || []).filter(item => item.id);
     setMessage('notice', data.notice || '');
     const current = sessions.find(row => row.id === id);
     if (current?.title) byId('title').textContent = current.title;
-    renderList();
+    if (current) activeSession = current;
+    if (activeSession?.note) setMessage('warning', activeSession.note);
   } catch (error) {
     if (epoch !== listEpoch) return;
     setMessage('notice', error.message);
-    renderList();
+  } finally {
+    if (epoch === listEpoch) {
+      loadingProjects = false;
+      renderProjects();
+      renderList();
+      updateControls();
+    }
   }
 }
 
@@ -369,14 +446,19 @@ async function selectChat(key, row = null, extra = '') {
   const changed = app !== key;
   setClient(key);
   id = row?.id ?? null;
+  activeSession = row;
   if (changed) {
     byId('search').value = '';
     setMessage('notice', '');
     sessions = [];
+    projects = [];
     loadSessions();
-  } else renderList();
+  }
+  renderProjects();
+  if (!changed) renderList();
   byId('title').textContent = row?.title || (id ? '未命名会话' : '新会话');
-  setMessage('warning', '');
+  byId('fork').hidden = true;
+  setMessage('warning', row?.note || '');
   byId('jump').hidden = true;
   input.value = [drafts.get(draftKey()), extra].filter(Boolean).join('\n\n');
   reading = id !== null;
@@ -396,7 +478,8 @@ async function selectChat(key, row = null, extra = '') {
     historyRows = data.messages;
     firstRow = historyRows.length;
     olderMessages();
-    if (!historyRows.length) byId('messages').append(node('div', 'hint', '这段会话还没有消息'));
+    if (!historyRows.length) byId('messages').append(node('div', 'hint',
+      activeSession?.readOnly ? '没有可读取的本地消息' : '这段会话还没有消息'));
     reading = false;
     latest();
   } catch (error) {
@@ -451,7 +534,7 @@ async function chooseDestination(key) {
   try {
     const data = await request('list?app=' + key);
     if (!dialog.open || key !== destination) return;
-    targetRows = data.sessions.filter(row => key !== app || row.id !== id);
+    targetRows = data.sessions.filter(row => !row.readOnly && (key !== app || row.id !== id));
     renderList(true);
   } catch (error) {
     if (dialog.open && key === destination) byId('targets').replaceChildren(node('div', 'hint', error.message));
@@ -491,7 +574,7 @@ async function readStream(response, onDelta) {
     for (const line of lines) {
       if (!line.trim()) continue;
       const data = JSON.parse(line);
-      if (data.error) throw new Error(data.error);
+      if (data.error) throw requestError(data);
       if (typeof data.delta === 'string') onDelta(data.delta);
       if (typeof data.text === 'string') return data;
     }
@@ -499,10 +582,11 @@ async function readStream(response, onDelta) {
   }
 }
 
-byId('compose').onsubmit = async event => {
-  event.preventDefault();
+async function sendMessage(fork) {
   const text = input.value;
-  if (stream || reading || !online || !text.trim() || text.length > maxLength) return;
+  if (stream || byId('send').disabled) return;
+  if (fork && (byId('fork').hidden || app !== 'codex' || !id)) return;
+  byId('fork').hidden = true;
   const controller = new AbortController();
   stream = controller;
   const box = byId('messages');
@@ -512,7 +596,8 @@ byId('compose').onsubmit = async event => {
   const actions = reply.querySelector('.actions');
   actions.hidden = true;
   reply.classList.add('streaming');
-  box.append(message('user', text), reply);
+  const outgoing = message('user', text);
+  box.append(outgoing, reply);
   byId('empty').hidden = true;
   setMessage('warning', '');
   drafts.delete(draftKey());
@@ -522,6 +607,8 @@ byId('compose').onsubmit = async event => {
   latest();
   try {
     const payload = { app, id, text };
+    if (fork) payload.fork = true;
+    if (id === null) payload.projectId = project.value;
     if (app === 'antigravity') payload.model = byId('model').value;
     const response = await request('send', payload, controller.signal);
     const final = await readStream(response, delta => {
@@ -531,14 +618,29 @@ byId('compose').onsubmit = async event => {
     });
     if (controller !== stream) return;
     const follow = nearBottom();
-    if (!id) byId('title').textContent = text.trim().slice(0, 56);
+    if (!id) {
+      byId('title').textContent = text.trim().slice(0, 56);
+      activeSession = { id: final.id, projectId: payload.projectId, projectLabel: project.selectedOptions[0].text };
+    } else if (fork && final.id && final.id !== id) {
+      const title = '分支 · ' + byId('title').textContent;
+      byId('title').textContent = title;
+      activeSession = { ...activeSession, id: final.id, title };
+      toast('已切换到新分支');
+    }
     id = final.id || id;
+    renderProjects();
     content.textContent = final.text;
     historyRows.push({ role: 'user', text }, { role: 'assistant', text: final.text });
     if (follow) latest();
   } catch (error) {
     if (controller !== stream) return;
-    if (!content.textContent) reply.remove();
+    const conflict = error.code === 'CODEX_BUSY' && app === 'codex' && id !== null;
+    if (conflict || !content.textContent) {
+      outgoing.remove();
+      reply.remove();
+      if (id === null) byId('empty').hidden = false;
+    }
+    byId('fork').hidden = !conflict;
     if (!controller.signal.aborted) input.value = text;
     setMessage('warning', controller.signal.aborted ? '已停止接收回复' : error.message);
   } finally {
@@ -551,7 +653,13 @@ byId('compose').onsubmit = async event => {
       loadSessions();
     }
   }
+}
+
+byId('compose').onsubmit = event => {
+  event.preventDefault();
+  sendMessage(false);
 };
+byId('fork').onclick = () => sendMessage(true);
 
 input.oninput = resize;
 input.onkeydown = event => {
@@ -562,11 +670,24 @@ input.onkeydown = event => {
 };
 byId('stop').onclick = () => stream?.abort();
 byId('search').oninput = () => renderList();
+project.onchange = () => {
+  projectChoices.set(app, project.value);
+  showProjectPath();
+  checkSize();
+};
+projectFilter.onchange = () => {
+  projectFilters.set(app, projectFilter.value);
+  projectChoices.set(app, projectFilter.value);
+  renderProjects();
+  renderList();
+  checkSize();
+};
 byId('filter').oninput = () => renderList(true);
 byId('cancel').onclick = () => dialog.close();
 byId('forward-chat').onclick = () => transfer(null);
 byId('target-new').onclick = () => forwardTo(null);
 byId('new').onclick = byId('quick-new').onclick = () => {
+  if (projectFilter.value) projectChoices.set(app, projectFilter.value);
   selectChat(app);
   input.focus();
 };
@@ -574,7 +695,7 @@ byId('refresh').onclick = async () => {
   await status();
   if (!authenticated || stream || !online) return;
   loadSessions();
-  if (id) selectChat(app, { id, title: byId('title').textContent });
+  if (id) selectChat(app, { ...activeSession, id, title: byId('title').textContent });
 };
 byId('menu').onclick = () => drawer(true);
 byId('shade').onclick = byId('close').onclick = () => drawer(false);

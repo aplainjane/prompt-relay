@@ -3,7 +3,8 @@ import {createReadStream} from 'node:fs';
 import {readdir, stat} from 'node:fs/promises';
 import {createInterface} from 'node:readline';
 import {homedir} from 'node:os';
-import {isAbsolute, join} from 'node:path';
+import {isAbsolute, join, relative} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
 import {fileURLToPath} from 'node:url';
 
 const bundledBinary = fileURLToPath(new URL('./agy.exe',import.meta.url));
@@ -15,6 +16,30 @@ function root(kind) {
 }
 function logPath(kind, key) {
   return join(root(kind),key,'.system_generated','logs','transcript_full.jsonl');
+}
+function conversationProjects(kind) {
+  const projects = new Map();
+  let db;
+  try {
+    db = new DatabaseSync(join(root(kind),'..','conversation_summaries.db'), {readOnly:true});
+    const rows = db.prepare('SELECT conversation_id, workspace_uris, project_id FROM conversation_summaries');
+    for (const row of rows.iterate()) {
+      if (!row.workspace_uris) continue;
+      try {
+        const uris = JSON.parse(row.workspace_uris);
+        if (!Array.isArray(uris) || !uris.length) continue;
+        const uri = new URL(uris[0]);
+        if (uri.protocol !== 'file:' || uri.host) continue;
+        const cwd = fileURLToPath(uri);
+        projects.set(row.conversation_id, {cwd, projectId:row.project_id});
+      } catch { continue; }
+    }
+  } catch {
+    // Older clients and locked indexes still allow transcript-only history.
+  } finally {
+    db?.close();
+  }
+  return projects;
 }
 function identify(id) {
   const [kind,key,extra] = id.split(':');
@@ -60,6 +85,7 @@ export async function list() {
   const sessions=[];
   for (const kind of folders.keys()) {
     const dirs=await readdir(root(kind),{withFileTypes:true}).catch(()=>[]);
+    const projects=conversationProjects(kind);
     for (const entry of dirs) {
       if (!entry.isDirectory() || !uuid.test(entry.name)) continue;
       const file=logPath(kind,entry.name);
@@ -68,7 +94,8 @@ export async function list() {
         const [first]=await history(file,true);
         if (!first) continue;
         const prefix=kind==='desktop'?'桌面 · ':'';
-        sessions.push({id:kind+':'+entry.name,title:prefix+first.text.replace(/\s+/g,' ').slice(0,96),updatedAt:info.mtimeMs});
+        const cwd=projects.get(entry.name)?.cwd || '';
+        sessions.push({id:kind+':'+entry.name,title:prefix+first.text.replace(/\s+/g,' ').slice(0,96),updatedAt:info.mtimeMs,cwd});
       } catch (err) {
         if (err.code!=='ENOENT') throw err;
       }
@@ -80,14 +107,26 @@ export async function read(id) {
   const {kind,key}=identify(id);
   return history(logPath(kind,key));
 }
-export async function send(id,text,onDelta,signal,model='default') {
+export async function send(id,text,onDelta,signal,model='default',cwd) {
   const binary = process.env.AGY_EXE || bundledBinary;
   if (!isAbsolute(binary)) throw new Error('请将 AGY_EXE 设置为 agy.exe 的绝对路径');
   const args=['--input-format','stream-json','--output-format','stream-json',
     '--disable-slash-commands','--settings',JSON.stringify({permissions}),'--print-timeout','5m'];
   if (model==='sonnet') args.push('--model','claude-sonnet-5-5-low');
-  if (id) {
-    const {kind,key}=identify(id);
+  const session=id ? identify(id) : null;
+  if (session && !cwd) cwd=conversationProjects(session.kind).get(session.key)?.cwd;
+  cwd ||= process.env.RELAY_WORKSPACE;
+  if (!cwd || !isAbsolute(cwd)) throw new Error('请选择有效的 Antigravity 工作目录');
+  // A CLI resume already owns its project. Only attach a new branch to an unambiguous CLI project.
+  if (session?.kind!=='cli') {
+    const matches=new Set();
+    for (const project of conversationProjects('cli').values()) {
+      if (uuid.test(project.projectId) && relative(cwd,project.cwd)==='') matches.add(project.projectId);
+    }
+    if (matches.size===1) args.push('--project',...matches);
+  }
+  if (session) {
+    const {kind,key}=session;
     if (kind==='cli') args.push('--conversation',key);
     else {
       // Desktop and CLI maintain separate stores. Hand off only the visible dialogue.
@@ -103,7 +142,7 @@ export async function send(id,text,onDelta,signal,model='default') {
     }
   }
   signal.throwIfAborted();
-  const cli=spawn(binary,args,{shell:false,windowsHide:true,signal,stdio:['pipe','pipe','pipe']});
+  const cli=spawn(binary,args,{cwd,shell:false,windowsHide:true,signal,stdio:['pipe','pipe','pipe']});
   let failed=false;
   cli.on('error',()=>{ failed=true; });
   cli.stdin.on('error',()=>cli.kill());
