@@ -1,0 +1,109 @@
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { listenLocal } from './loopback.mjs';
+import * as codex from './codex.mjs';
+import * as claude from './claude.mjs';
+import * as antigravity from './antigravity.mjs';
+
+process.loadEnvFile(fileURLToPath(new URL('../.env',import.meta.url)));
+const remote = process.env.RELAY_SSH || process.env.RELAY_HOST;
+const remoteDir = process.env.RELAY_DIR || 'prompt-relay';
+if (!remote || remote.startsWith('-') || !/^[a-zA-Z0-9@_.-]+$/.test(remote) ||
+    !/^[a-zA-Z0-9_./-]+$/.test(remoteDir)) throw new Error('检查 .env 中的服务器地址与目录');
+const apps = new Map(Object.entries({codex,claude,antigravity}));
+const allowed = new Map();
+const busy = new Set();
+const listing = new Map();
+
+function display(value) {
+  return String(value || '')
+    .replace(/\b(?:sk-[a-z0-9_-]{20,}|gh[pousr]_[a-z0-9_]{20,}|github_pat_[a-z0-9_]{20,})/gi,'[已隐藏]')
+    .replace(/((?:password|api[_-]?key|authorization|密码|访问口令)\s*["']?[:：=]?\s*["']?)(?:Bearer\s+)?[a-z0-9_./+~=-]{6,}/gi,'$1[已隐藏]');
+}
+
+async function sessions(app) {
+  if (listing.has(app)) return listing.get(app);
+  const result = apps.get(app).list().then(rows => {
+    const items = rows.map(row=>({id:row.id,title:display(row.title).slice(0,140),updatedAt:row.updatedAt}));
+    allowed.set(app, new Set(items.map(item => item.id)));
+    return items;
+  }).finally(()=>listing.delete(app));
+  listing.set(app,result);
+  return result;
+}
+
+async function respond({app,id,action,text,model}, delta, signal) {
+  const client = apps.get(app);
+  if (!client) throw new Error('客户端无效');
+  if (action === 'list') {
+    const rows=await sessions(app);
+    return {sessions:rows,notice:client.notice?.()};
+  }
+  if (action !== 'send' && action !== 'read') throw new Error('无此功能');
+  if (id!=null && !allowed.get(app)?.has(id)) {
+    await sessions(app);
+    if (!allowed.get(app).has(id)) throw new Error('请刷新并重新选择会话');
+  }
+  signal.throwIfAborted();
+  if (action === 'read') {
+    if (!id) throw new Error('请选择会话');
+    const messages = await client.read(id);
+    return {messages:messages.filter(m=>['user','assistant'].includes(m.role)).map(m=>({role:m.role,text:display(m.text)}))};
+  }
+  if (typeof text !== 'string' || !text.trim() || text.length > 32000) throw new Error('消息格式或长度有误');
+  if (busy.has(app)) throw new Error('该客户端有消息正在处理，请等待回复。');
+  busy.add(app);
+  try {
+    const answer = await client.send(id,text,delta,signal,model);
+    if (!allowed.has(app)) allowed.set(app,new Set());
+    allowed.get(app).add(answer.id);
+    return {id:answer.id,text:display(answer.text)};
+  } finally {
+    busy.delete(app);
+  }
+}
+
+function connect() {
+  const requests = new Map();
+  const ssh = spawn(join(process.env.SystemRoot,'System32','OpenSSH','ssh.exe'),[
+    '-T','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=15',
+    '-o','ServerAliveInterval=15','-o','ServerAliveCountMax=2',remote,
+    '/usr/bin/node '+remoteDir+'/connect.mjs'
+  ],{windowsHide:true,shell:false,stdio:['pipe','pipe','ignore']});
+  const lines = createInterface({input:ssh.stdout,crlfDelay:Infinity});
+  const stop = () => ssh.kill();
+  ssh.stdin.on('error',stop);
+  ssh.on('error',stop);
+  lines.on('error',stop);
+  lines.on('line', async line=>{
+    let msg;
+    try { msg=JSON.parse(line); } catch {return;}
+    const key=msg?.key;
+    if (typeof key!=='string' || !/^[a-f0-9]{32}$/.test(key)) return;
+    if (msg.action==='cancel') return requests.get(key)?.abort();
+    if (requests.has(key) || requests.size>=16) return;
+    const ctrl=new AbortController();
+    requests.set(key,ctrl);
+    function reply(data) {
+      if (!ctrl.signal.aborted && ssh.stdin.writable) ssh.stdin.write(JSON.stringify({key,...data})+'\n');
+    }
+    try {
+      const result = await respond(msg,value=>reply({delta:display(value)}),ctrl.signal);
+      reply({result});
+    } catch (error) {
+      const reason = error?.message || '';
+      reply({error:/[\u4e00-\u9fff]/.test(reason)?display(reason).slice(0,180):'本机客户端暂时无法响应，请确认已登录并刷新。'});
+    } finally {
+      requests.delete(key);
+    }
+  });
+  ssh.on('close',()=>{
+    for (const controller of requests.values()) controller.abort();
+    lines.close();
+    setTimeout(connect,6000);
+  });
+}
+listenLocal();
+connect();

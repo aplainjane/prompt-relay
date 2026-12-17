@@ -1,0 +1,229 @@
+import { createServer as httpsServer } from 'node:https';
+import { createServer as httpServer } from 'node:http';
+import { createServer as socketServer } from 'node:net';
+import { createInterface } from 'node:readline';
+import { randomBytes, timingSafeEqual, pbkdf2 } from 'node:crypto';
+import { challenge, openRequest } from './lan.mjs';
+import { readFileSync, unlinkSync, existsSync, lstatSync } from 'node:fs';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
+
+process.chdir(fileURLToPath(new URL('.', import.meta.url)));
+process.umask(0o077);
+if (existsSync('.env')) process.loadEnvFile('.env');
+const host = process.env.RELAY_HOST;
+if (!host || !/^[a-z0-9.-]+$/i.test(host)) throw new Error('Set RELAY_HOST in .env');
+const port = Number(process.env.RELAY_PORT || 18443);
+const httpPort = Number(process.env.RELAY_HTTP_PORT || 18444);
+const origin = 'https://' + host + ':' + port;
+const sessionAge = 12 * 3600;
+const sessions = new Map();
+const attempts = new Map();
+const pending = new Map();
+const auth = JSON.parse(readFileSync('private/auth.json','utf8'));
+const derive = promisify(pbkdf2);
+const allowedApps = new Set(['codex', 'claude', 'antigravity']);
+const assets = new Map([
+  ['/', ['index.html', 'text/html']],
+  ['/style.css', ['style.css', 'text/css']],
+  ['/app.js', ['app.js', 'text/javascript']],
+  ['/lan.js', ['lan.js', 'text/javascript']],
+  ['/nacl.min.js', ['nacl.min.js', 'text/javascript']],
+  ['/lucide.min.js', ['lucide.min.js', 'text/javascript']]
+]);
+
+function lineFor(res,value) {
+  return JSON.stringify(res.encode ? res.encode(value) : value) + '\n';
+}
+function json(res, code, value) {
+  if (res.destroyed || res.writableEnded) return;
+  if (!res.headersSent) res.writeHead(code, {'Content-Type':'application/json; charset=utf-8'});
+  res.end(lineFor(res,value));
+}
+
+function fail(res, code, error) {
+  json(res, code, {error});
+}
+
+function loginCookie(id, seconds) {
+  return '__Host-relay=' + id + '; Secure; HttpOnly; Path=/; SameSite=Strict; Max-Age=' + seconds;
+}
+
+async function login(ip, body, res) {
+  const now = Date.now();
+  const history = (attempts.get(ip) || []).filter(t => now - t < 600000);
+  if (history.length >= 6) return fail(res,429,'尝试过于频繁，请稍后再试。');
+  history.push(now);
+  attempts.set(ip,history);
+  if (typeof body.password !== 'string' || body.password.length > 256) return fail(res,401,'访问口令有误。');
+  const candidate = await derive(body.password,Buffer.from(auth.salt,'hex'),600000,32,'sha256');
+  if (!timingSafeEqual(candidate,Buffer.from(auth.digest,'hex'))) return fail(res,401,'访问口令有误。');
+  attempts.delete(ip);
+  const id = randomBytes(32).toString('hex');
+  sessions.set(id,{ip,expires:Date.now()+1000*sessionAge});
+  if (res.encode) return json(res,200,{ok:true,token:id});
+  res.setHeader('Set-Cookie',loginCookie(id,sessionAge));
+  json(res,200,{ok:true});
+}
+
+function closeSession(id) {
+  sessions.delete(id);
+  for (const [key,task] of pending) {
+    if (task.session === id) cancel(key, '登录已过期。');
+  }
+}
+setInterval(() => {
+  for (const [id,s] of sessions) if (s.expires <= Date.now()) closeSession(id);
+  for (const [ip,ts] of attempts) if (Date.now()-ts.at(-1)>600000) attempts.delete(ip);
+},60000).unref();
+
+// The desktop initiates a private SSH channel. No desktop ports are exposed.
+let desktop = null;
+function notify(message) {
+  if (desktop && desktop.writable) desktop.write(JSON.stringify(message)+'\n');
+}
+function release(key) {
+  const task = pending.get(key);
+  if (!task) return;
+  pending.delete(key);
+  clearTimeout(task.timeout);
+}
+function cancel(key, reason) {
+  const task = pending.get(key);
+  if (!task) return;
+  release(key);
+  notify({key,action:'cancel'});
+  if (reason) fail(task.res,504,reason);
+}
+
+const socketPath = 'private/bridge.sock';
+if (existsSync(socketPath) && lstatSync(socketPath).isSocket()) unlinkSync(socketPath);
+const channel = socketServer(sock => {
+  if (desktop) return sock.destroy();
+  desktop = sock;
+  sock.on('error',()=>sock.destroy());
+  sock.on('close',()=>{
+    if (desktop !== sock) return;
+    desktop = null;
+    for (const [key,task] of pending) {
+      release(key);
+      fail(task.res,503,'本机连接已断开，请稍后刷新。');
+    }
+  });
+  const lines = createInterface({input:sock,crlfDelay:Infinity});
+  lines.on('error',()=>sock.destroy());
+  lines.on('line', line => {
+    let message;
+    try { message = JSON.parse(line); } catch { return sock.destroy(); }
+    const task = pending.get(message.key);
+    if (!task) return;
+    const {res} = task;
+    if (typeof message.delta === 'string' && task.action === 'send') {
+      if (!res.destroyed) res.write(lineFor(res,{delta:message.delta}));
+      return;
+    }
+    release(message.key);
+    if (message.error) return fail(res,502,message.error);
+    json(res,200,message.result);
+  });
+});
+channel.listen(socketPath);
+
+async function handle(req,res) {
+  res.setHeader('Cache-Control','no-store');
+  res.setHeader('X-Content-Type-Options','nosniff');
+  res.setHeader('Referrer-Policy','no-referrer');
+  res.setHeader('Content-Security-Policy',"default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'");
+  const ip = req.socket.remoteAddress;
+  const lan = !req.socket.encrypted;
+  const address = host+':'+(lan?httpPort:port);
+  const expectedOrigin = lan ? 'http://'+address : origin;
+  if (req.headers.host !== address) return fail(res,403,'访问受限。');
+  let method=req.method;
+  let url = new URL(req.url,expectedOrigin);
+  let path = url.pathname;
+  if (req.method === 'GET' && assets.has(path)) {
+    const [file, mime] = assets.get(path);
+    const data = readFileSync('public/'+file);
+    res.writeHead(200,{'Content-Type':mime+'; charset=utf-8'});
+    return res.end(data);
+  }
+  if (req.headers.origin && req.headers.origin !== expectedOrigin) return fail(res,403,'请求来源不符。');
+  if (lan && path==='/api/challenge' && method==='GET') {
+    const item=challenge(ip);
+    return item ? json(res,200,item) : fail(res,429,'请稍后再试。');
+  }
+  if (lan && (method!=='POST' || path!=='/api/box')) return fail(res,403,'请从工作台访问。');
+  let token = req.headers.cookie?.match(/(?:^|;\s*)__Host-relay=([a-f0-9]{64})(?:;|$)/)?.[1];
+  let body = {};
+  if (req.method === 'POST') {
+    if (req.headers.origin !== expectedOrigin || req.headers['content-type']?.split(';')[0]!=='application/json') {
+      return fail(res,403,'请求来源或类型不符。');
+    }
+    const chunks = [];
+    let bytes = 0;
+    for await (const chunk of req) {
+      bytes += chunk.length;
+      if (bytes>300000) return fail(res,413,'消息太长。');
+      chunks.push(chunk);
+    }
+    try { body=JSON.parse(Buffer.concat(chunks).toString('utf8')); }
+    catch { return fail(res,400,'请求格式有误。'); }
+    if (!body || typeof body!=='object') return fail(res,400,'无效请求。');
+    if (lan) {
+      try {
+        const opened=openRequest(ip,body);
+        res.encode=opened.encode;
+        ({method,body,token}=opened.request);
+        url=new URL(opened.request.url,expectedOrigin);
+        path=url.pathname;
+      } catch { return fail(res,400,'请求已过期，请刷新。'); }
+    }
+  }
+  if (method==='POST' && path==='/api/login') return login(ip,body,res);
+  const session = sessions.get(token);
+  const authenticated = session?.ip === ip && session.expires > Date.now();
+  if (path === '/api/status' && method==='GET') {
+    return json(res,200,{authenticated, online:authenticated && !!desktop});
+  }
+  if (!authenticated) return fail(res,401,'请先登录。');
+  if (method==='POST') {
+    if (path==='/api/logout') {
+      closeSession(token);
+      if (!lan) res.setHeader('Set-Cookie',loginCookie('',0));
+      return json(res,200,{ok:true});
+    }
+  }
+  const action = new Map([['GET /api/list','list'],['GET /api/read','read'],['POST /api/send','send']]).get(method+' '+path);
+  if (!action) return fail(res,404,'无此接口。');
+  const app = action==='send'?body.app:url.searchParams.get('app');
+  const id = action==='send'?body.id:url.searchParams.get('id');
+  if (!allowedApps.has(app) || (id!=null && (typeof id!=='string' || id.length>140)) || (action==='read' && !id)) {
+    return fail(res,400,'会话参数有误。');
+  }
+  if (action==='send' && (typeof body.text!=='string' || !body.text.trim() || body.text.length>32000)) {
+    return fail(res,400,'请发送 1 至 32000 个字符。');
+  }
+  if (!desktop) return fail(res,503,'本机连接器离线。');
+  if (pending.size >= 16) return fail(res,429,'正在处理其他请求，请稍后重试。');
+  const key=randomBytes(16).toString('hex');
+  const timeout=setTimeout(()=>cancel(key,'等待本机响应超时。'), action==='send'?600000:60000);
+  pending.set(key,{action,res,session:token,timeout});
+  res.on('close',()=>cancel(key));
+  if (action==='send') {
+    res.setHeader('Content-Type','application/x-ndjson; charset=utf-8');
+    res.flushHeaders();
+  }
+  notify({key,action,app,id,text:body.text,model:body.model==='sonnet'?'sonnet':'default'});
+}
+const server = httpsServer({
+  key:readFileSync('private/key.pem'),cert:readFileSync('private/cert.pem'), minVersion:'TLSv1.2',
+  requestTimeout:20000,headersTimeout:10000
+},(req,res)=>handle(req,res).catch(()=>fail(res,500,'服务暂时不可用。')));
+server.listen(port,'0.0.0.0');
+
+if (httpPort) {
+  httpServer({requestTimeout:20000,headersTimeout:10000}, (req,res) => {
+    handle(req,res).catch(()=>fail(res,500,'服务暂时不可用。'));
+  }).listen(httpPort,'0.0.0.0');
+}

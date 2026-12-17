@@ -1,0 +1,16 @@
+[Unit]
+Description=Relay private conversation portal
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/prompt-relay
+ExecStart=/usr/bin/node %h/prompt-relay/server.mjs
+Environment=NODE_ENV=production
+UMask=0077
+NoNewPrivileges=true
+Restart=on-failure
+RestartSec=5
+LimitCORE=0
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,174 @@
+import { spawn } from 'node:child_process';
+import { existsSync, readdirSync, statSync } from 'node:fs';
+import { delimiter, isAbsolute, join } from 'node:path';
+import { createInterface } from 'node:readline';
+
+const disabled = ['apps', 'plugins', 'computer_use', 'shell_tool', 'unified_exec', 'hooks',
+  'multi_agent', 'multi_agent_v2', 'skill_mcp_dependency_install'];
+const args = [
+  'app-server', '--stdio', '-c', 'mcp_servers={}', '-c', 'mcp_servers.node_repl.enabled=false',
+  '-c', 'web_search="disabled"', ...disabled.flatMap(feature => ['--disable', feature]),
+];
+const filter = { currentAccountOnly: true, modelProviders: [], sourceKinds: ['cli', 'vscode', 'appServer'] };
+
+function executable() {
+  const folders = process.env.PATH.split(delimiter).filter(isAbsolute);
+  const root = join(process.env.LOCALAPPDATA, 'OpenAI', 'Codex', 'bin');
+  if (existsSync(root)) {
+    const builds = readdirSync(root, { withFileTypes: true })
+      .filter(entry => entry.isDirectory())
+      .map(entry => join(root, entry.name))
+      .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs);
+    folders.push(...builds);
+  }
+  const file = folders.map(dir => join(dir, 'codex.exe')).find(existsSync);
+  if (!file) throw new Error('本机未找到 Codex');
+  return file;
+}
+
+// One stdio process per operation keeps turn notifications and cancellation isolated.
+async function withServer(work, signal) {
+  signal?.throwIfAborted();
+  const workspace = process.env.RELAY_WORKSPACE;
+  if (!workspace || !isAbsolute(workspace)) throw new Error('请将 RELAY_WORKSPACE 设置为工作区绝对路径');
+  const child = spawn(executable(), args, {
+    cwd: workspace, windowsHide: true, shell: false, stdio: ['pipe', 'pipe', 'ignore'],
+  });
+  const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+  const iterator = lines[Symbol.asyncIterator]();
+  const stop = () => child.kill();
+  child.on('error', () => lines.close());
+  child.stdin.on('error', stop);
+  const timer = setTimeout(stop, signal ? 600_000 : 45_000);
+  let requestId = 0;
+  let activeTurn;
+  let interruptTimer;
+  function write(message) {
+    child.stdin.write(JSON.stringify(message) + '\n');
+  }
+  function cancel() {
+    if (!activeTurn) return stop();
+    write({ id: ++requestId, method: 'turn/interrupt', params: activeTurn });
+    interruptTimer = setTimeout(stop, 1500);
+  }
+  signal?.addEventListener('abort', cancel, { once: true });
+  async function next() {
+    while (true) {
+      const { value, done } = await iterator.next();
+      signal?.throwIfAborted();
+      if (done) throw new Error('Codex 已退出或连接超时');
+      const message = JSON.parse(value);
+      if (!message.method || message.id == null) return message;
+      // Never forward local approval, credential or tool requests to the browser.
+      write({ id: message.id, error: { code: -32601, message: 'Chat-only client' } });
+    }
+  }
+  async function call(method, params) {
+    const id = ++requestId;
+    write({ id, method, params });
+    while (true) {
+      const message = await next();
+      if (message.id !== id) continue;
+      if (message.error) throw new Error('Codex 请求失败：' + method);
+      if (method === 'turn/start') activeTurn = { threadId: params.threadId, turnId: message.result.turn.id };
+      return message.result;
+    }
+  }
+  try {
+    await call('initialize', { clientInfo: { name: 'prompt_relay', version: '1.0' } });
+    write({ method: 'initialized' });
+    return await work(call, next, workspace);
+  } finally {
+    signal?.removeEventListener('abort', cancel);
+    clearTimeout(timer);
+    clearTimeout(interruptTimer);
+    lines.close();
+    child.stdin.end();
+    if (!child.killed) setTimeout(stop, 1500).unref();
+  }
+}
+
+function visibleText(text) {
+  return (text || '').replace(/<(environment_context|permissions instructions|system-reminder|developer_instructions|app-context|user_instructions)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+    .replace(/^# AGENTS\.md instructions[\s\S]*?<\/INSTRUCTIONS>\s*/i, '').trim();
+}
+
+export async function list() {
+  return withServer(async call => {
+    const { data } = await call('thread/list', { ...filter, limit: 100, sortKey: 'updated_at' });
+    return data.map(thread => ({
+      id: thread.id,
+      title: visibleText(thread.name || thread.preview).replace(/\s+/g, ' ').slice(0, 120) || 'Codex',
+      updatedAt: thread.updatedAt * 1000,
+    }));
+  });
+}
+
+async function checkThread(call, id) {
+  if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/i.test(id)) throw new Error('无效的 Codex 会话');
+  const { data } = await call('thread/list', { ...filter, includedThreadIds: [id] });
+  const thread = data.find(t => t.id === id);
+  if (!thread) throw new Error('当前账户无法访问该会话');
+  return thread;
+}
+
+export async function read(id) {
+  return withServer(async call => {
+    await checkThread(call, id);
+    const { data } = await call('thread/turns/list', {
+      threadId: id, sortDirection: 'desc', limit: 50, itemsView: 'full',
+    });
+    const messages = [];
+    for (const turn of data.reverse()) {
+      for (const item of turn.items) {
+        if (item.type === 'userMessage') {
+          const text = visibleText(item.content.filter(c => c.type === 'text').map(c => c.text).join('\n'));
+          if (text) messages.push({ role: 'user', text });
+        }
+        if (item.type === 'agentMessage' && item.phase !== 'commentary' && item.text) {
+          messages.push({ role: 'assistant', text: item.text });
+        }
+      }
+    }
+    return messages;
+  });
+}
+
+export async function send(id, text, onDelta, signal) {
+  return withServer(async (call, next, workspace) => {
+    const policy = { sandbox: 'read-only', approvalPolicy: 'never' };
+    const original = id == null ? null : await checkThread(call, id);
+    if (original?.status?.type === 'active') throw new Error('Codex 会话正在使用中');
+    const result = original
+      ? await call('thread/resume', { ...policy, threadId: id, cwd: original.cwd, excludeTurns: true })
+      : await call('thread/start', { ...policy, cwd: workspace });
+    const threadId = result.thread.id;
+    const mcp = await call('mcpServerStatus/list', {});
+    if (result.sandbox.type !== 'readOnly' || result.sandbox.networkAccess || result.approvalPolicy !== 'never'
+      || mcp.nextCursor || mcp.data.some(server => Object.keys(server.tools).length)) {
+      throw new Error('Codex 未进入只读聊天模式');
+    }
+    const { turn } = await call('turn/start', {
+      threadId, input: [{ type: 'text', text }], approvalPolicy: 'never',
+      sandboxPolicy: { type: 'readOnly', networkAccess: false },
+    });
+    let answer = '';
+    const commentary = new Set();
+    while (true) {
+      const { method, params } = await next();
+      if (params?.threadId !== threadId || (params.turnId ?? params.turn?.id) !== turn.id) continue;
+      if (method === 'item/started' && params.item.phase === 'commentary') commentary.add(params.item.id);
+      if (method === 'item/agentMessage/delta' && !commentary.has(params.itemId)) {
+        answer += params.delta;
+        onDelta(params.delta);
+      }
+      if (method === 'item/completed' && params.item.type === 'agentMessage' && params.item.phase !== 'commentary') {
+        answer = params.item.text;
+      }
+      if (method === 'turn/completed') {
+        if (params.turn.status !== 'completed' || !answer) throw new Error('Codex 未完成回复');
+        return { id: threadId, text: answer };
+      }
+    }
+  }, signal);
+}

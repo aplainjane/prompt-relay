@@ -1,0 +1,14 @@
+{
+  "name": "prompt-relay",
+  "private": true,
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "assets": "node assets.mjs",
+    "start": "node server.mjs",
+    "desktop": "node desktop/bridge.mjs"
+  },
+  "dependencies": {
+    "lucide": "0.468.0",
+    "tweetnacl": "1.0.3"
+  }
+}

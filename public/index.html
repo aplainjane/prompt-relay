@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="color-scheme" content="light">
+  <title>Relay</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/lucide.min.js"></script>
+  <script defer src="/nacl.min.js"></script>
+  <script defer src="/lan.js"></script>
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <main id="gate">
+    <form id="login" method="post" action="/api/login">
+      <div class="brand"><span class="mark"><i data-lucide="waypoints"></i></span>Relay</div>
+      <h1>登录工作台</h1>
+      <label for="password">访问密码</label>
+      <div class="field">
+        <i data-lucide="lock-keyhole"></i>
+        <input id="password" type="password" autocomplete="current-password" required placeholder="输入密码" autofocus>
+        <button type="button" id="reveal" title="显示密码" aria-label="显示密码"><i data-lucide="eye"></i></button>
+      </div>
+      <div id="login-error" role="alert"></div>
+      <div id="lan-note" class="hint" hidden>请在可信网络中使用</div>
+      <button class="primary" id="enter" disabled>登录<i data-lucide="arrow-right"></i></button>
+    </form>
+  </main>
+  <div id="workspace" hidden>
+    <button id="shade" aria-label="关闭侧栏" tabindex="-1"></button>
+    <aside id="sidebar" aria-label="会话侧栏">
+      <div class="side-head">
+        <div class="brand"><span class="mark"><i data-lucide="waypoints"></i></span>Relay</div>
+        <button id="close" class="mobile" aria-label="关闭侧栏" title="关闭侧栏"><i data-lucide="x"></i></button>
+      </div>
+      <nav class="clients" aria-label="切换客户端"></nav>
+      <button class="primary" id="new"><i data-lucide="square-pen"></i>新会话</button>
+      <label class="field search">
+        <i data-lucide="search"></i><input id="search" type="search" placeholder="搜索会话" aria-label="搜索会话">
+      </label>
+      <div class="list-label">最近会话</div>
+      <div id="sessions"></div>
+      <div class="side-foot">
+        <span id="connection" role="status">连接中</span>
+        <button id="logout" aria-label="退出登录" title="退出登录"><i data-lucide="log-out"></i></button>
+      </div>
+    </aside>
+    <main id="chat">
+      <header>
+        <button class="mobile" id="menu" aria-label="会话列表" aria-controls="sidebar" aria-expanded="false" title="会话列表"><i data-lucide="panel-left"></i></button>
+        <div id="client"></div><span class="divider">/</span>
+        <h1 id="title">新会话</h1>
+        <button id="forward-chat" aria-label="转发当前会话" title="转发当前会话到其他客户端或会话" disabled><i data-lucide="forward"></i></button>
+        <button id="refresh" aria-label="刷新会话" title="刷新会话"><i data-lucide="refresh-cw"></i></button>
+        <button class="mobile" id="quick-new" aria-label="新会话" title="新会话"><i data-lucide="square-pen"></i></button>
+      </header>
+      <div id="notice" role="status" hidden></div>
+      <section id="scroll" aria-label="聊天记录" tabindex="0">
+        <div id="empty">
+          <span class="avatar"></span>
+          <h2></h2>
+          <div class="clients" aria-label="选择新会话客户端"></div>
+        </div>
+        <div id="messages"></div>
+      </section>
+      <div id="bottom">
+        <button id="jump" aria-label="前往最新消息" title="前往最新消息" hidden><i data-lucide="arrow-down"></i></button>
+        <div id="warning" role="alert" hidden></div>
+        <div id="size-warning" role="status" hidden></div>
+        <select id="model" aria-label="Antigravity 模型" hidden>
+          <option value="default">默认模型</option>
+          <option value="sonnet">Claude Sonnet 5.5</option>
+        </select>
+        <form id="compose">
+          <textarea id="prompt" aria-label="消息" rows="1" placeholder="输入消息"></textarea>
+          <button id="send" class="primary" aria-label="发送消息" title="发送消息" disabled><i data-lucide="arrow-up"></i></button>
+          <button id="stop" type="button" class="primary" aria-label="停止生成" title="停止生成" hidden><i data-lucide="square"></i></button>
+        </form>
+      </div>
+    </main>
+  </div>
+  <dialog id="transfer" aria-labelledby="transfer-title">
+    <div class="side-head">
+      <h2 id="transfer-title">转发到</h2>
+      <button id="cancel" title="取消" aria-label="取消"><i data-lucide="x"></i></button>
+    </div>
+    <div id="transfer-range" role="status" hidden></div>
+    <div class="clients" aria-label="选择目标客户端"></div>
+    <label class="field search"><i data-lucide="search"></i><input type="search" id="filter" placeholder="搜索目标会话" aria-label="搜索目标会话"></label>
+    <button id="target-new"><i data-lucide="square-pen"></i>新会话</button>
+    <div id="targets"></div>
+  </dialog>
+  <div id="toast" role="status" hidden></div>
+</body>
+</html>

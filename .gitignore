@@ -1,0 +1,16 @@
+.env
+server.env
+.env.*
+!.env.example
+private/
+*.exe
+*.key
+*.pem
+*.cer
+*.crt
+*.log
+*.jsonl
+node_modules/
+public/lucide.min.js
+public/nacl.min.js
+prompt-relay.service
