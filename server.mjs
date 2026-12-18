@@ -27,6 +27,7 @@ const assets = new Map([
   ['/', ['index.html', 'text/html']],
   ['/style.css', ['style.css', 'text/css']],
   ['/app.js', ['app.js', 'text/javascript']],
+  ['/access.js', ['access.js', 'text/javascript']],
   ['/lan.js', ['lan.js', 'text/javascript']],
   ['/nacl.min.js', ['nacl.min.js', 'text/javascript']],
   ['/lucide.min.js', ['lucide.min.js', 'text/javascript']]
@@ -60,7 +61,7 @@ async function login(ip, body, res) {
   if (!timingSafeEqual(candidate,Buffer.from(auth.digest,'hex'))) return fail(res,401,'访问口令有误。');
   attempts.delete(ip);
   const id = randomBytes(32).toString('hex');
-  sessions.set(id,{ip,expires:Date.now()+1000*sessionAge});
+  sessions.set(id,{ip,lan:!!res.encode,scope:randomBytes(16).toString('hex'),expires:Date.now()+1000*sessionAge});
   if (res.encode) return json(res,200,{ok:true,token:id});
   res.setHeader('Set-Cookie',loginCookie(id,sessionAge));
   json(res,200,{ok:true});
@@ -182,9 +183,9 @@ async function handle(req,res) {
   }
   if (method==='POST' && path==='/api/login') return login(ip,body,res);
   const session = sessions.get(token);
-  const authenticated = session?.ip === ip && session.expires > Date.now();
+  const authenticated = session?.ip === ip && session.lan === lan && session.expires > Date.now();
   if (path === '/api/status' && method==='GET') {
-    return json(res,200,{authenticated, online:authenticated && !!desktop});
+    return json(res,200,{authenticated, online:authenticated && !!desktop,httpsPort:port});
   }
   if (!authenticated) return fail(res,401,'请先登录。');
   if (method==='POST') {
@@ -194,9 +195,17 @@ async function handle(req,res) {
       return json(res,200,{ok:true});
     }
   }
-  const action = new Map([['GET /api/list','list'],['GET /api/read','read'],['POST /api/send','send']]).get(method+' '+path);
+  const action = new Map([['GET /api/list','list'],['GET /api/read','read'],['POST /api/send','send'],
+    ['POST /api/ticket','ticket'],['POST /api/unlock','unlock']]).get(method+' '+path);
   if (!action) return fail(res,404,'无此接口。');
-  const app = action==='send'?body.app:url.searchParams.get('app');
+  const authorizing = action === 'ticket' || action === 'unlock';
+  const app = authorizing ? 'codex' : action==='send'?body.app:url.searchParams.get('app');
+  const access = action === 'send' && body.access !== undefined ? body.access : 'read';
+  if (!['read','full'].includes(access) || (access === 'full' && app !== 'codex')) {
+    return fail(res,400,'权限参数无效。');
+  }
+  if (lan && (authorizing || access === 'full')) return fail(res,403,'完全访问仅限 HTTPS。');
+  if (action === 'send' && access !== 'full' && body.proof != null) return fail(res,400,'权限与授权信息不匹配。');
   const id = action==='send'?body.id:url.searchParams.get('id');
   if (!allowedApps.has(app) || (id!=null && (typeof id!=='string' || !id || id.length>140)) || (action==='read' && !id)) {
     return fail(res,400,'会话参数有误。');
@@ -220,7 +229,8 @@ async function handle(req,res) {
     res.setHeader('Content-Type','application/x-ndjson; charset=utf-8');
     res.flushHeaders();
   }
-  notify({key,action,app,id,projectId,fork,text:body.text,model:body.model==='sonnet'?'sonnet':'default'});
+  notify({key,action,app,id,projectId,fork,access,proof:body.proof,scope:lan?undefined:session.scope,
+    text:body.text,model:body.model==='sonnet'?'sonnet':'default'});
 }
 const server = httpsServer({
   key:readFileSync('private/key.pem'),cert:readFileSync('private/cert.pem'), minVersion:'TLSv1.2',

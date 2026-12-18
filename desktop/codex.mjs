@@ -3,12 +3,14 @@ import { existsSync, readdirSync, statSync } from 'node:fs';
 import { delimiter, isAbsolute, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 
-const disabled = ['apps', 'plugins', 'computer_use', 'shell_tool', 'unified_exec', 'hooks',
+const disabled = ['apps', 'plugins', 'computer_use', 'hooks',
   'multi_agent', 'multi_agent_v2', 'skill_mcp_dependency_install'];
 const args = [
   'app-server', '--stdio', '-c', 'thread_unload_delay_secs=0', '-c', 'mcp_servers={}', '-c', 'mcp_servers.node_repl.enabled=false',
-  '-c', 'web_search="disabled"', ...disabled.flatMap(feature => ['--disable', feature]),
+  ...disabled.flatMap(feature => ['--disable', feature]),
 ];
+const readArgs = [...args, '-c', 'web_search="disabled"', '--disable', 'shell_tool', '--disable', 'unified_exec'];
+const fullArgs = [...args, '-c', 'web_search="live"', '--enable', 'shell_tool', '--enable', 'unified_exec'];
 const filter = { currentAccountOnly: true, modelProviders: [], sourceKinds: ['cli', 'vscode', 'appServer'] };
 
 function executable() {
@@ -27,11 +29,11 @@ function executable() {
 }
 
 // One stdio process per operation keeps turn notifications and cancellation isolated.
-async function withServer(work, signal) {
+async function withServer(work, signal, full = false) {
   signal?.throwIfAborted();
   const workspace = process.env.RELAY_WORKSPACE;
   if (!workspace || !isAbsolute(workspace)) throw new Error('请将 RELAY_WORKSPACE 设置为工作区绝对路径');
-  const child = spawn(executable(), args, {
+  const child = spawn(executable(), full ? fullArgs : readArgs, {
     cwd: workspace, windowsHide: true, shell: false, stdio: ['pipe', 'pipe', 'ignore'],
   });
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
@@ -145,9 +147,11 @@ function busyThread() {
     { code: 'CODEX_BUSY' });
 }
 
-export async function send(id, text, onDelta, signal, _model, cwd, fork = false) {
+export async function send(id, text, onDelta, signal, _model, cwd, fork = false, access = 'read') {
+  const full = access === 'full';
   return withServer(async (call, next, workspace) => {
-    const policy = { sandbox: 'read-only', approvalPolicy: 'never' };
+    const policy = { sandbox: full ? 'danger-full-access' : 'read-only', approvalPolicy: 'never' };
+    const sandboxPolicy = full ? { type: 'dangerFullAccess' } : { type: 'readOnly', networkAccess: false };
     const original = id == null ? null : await checkThread(call, id);
     if (!fork && original?.status?.type === 'active') throw busyThread();
     const target = original ? original.cwd : cwd || workspace;
@@ -160,13 +164,13 @@ export async function send(id, text, onDelta, signal, _model, cwd, fork = false)
       throw new Error('Codex 未确认指定会话或工作目录，消息未发送。');
     }
     const mcp = await call('mcpServerStatus/list', {});
-    if (result.sandbox.type !== 'readOnly' || result.sandbox.networkAccess || result.approvalPolicy !== 'never'
+    if (result.sandbox.type !== sandboxPolicy.type || (!full && result.sandbox.networkAccess) || result.approvalPolicy !== 'never'
       || mcp.nextCursor || mcp.data.some(server => Object.keys(server.tools).length)) {
-      throw new Error('Codex 未进入只读聊天模式');
+      throw new Error('Codex 未进入所选权限模式，消息未发送。');
     }
     const { turn } = await call('turn/start', {
       threadId, input: [{ type: 'text', text }], approvalPolicy: 'never',
-      sandboxPolicy: { type: 'readOnly', networkAccess: false },
+      sandboxPolicy,
     });
     let answer = '';
     const commentary = new Set();
@@ -188,5 +192,5 @@ export async function send(id, text, onDelta, signal, _model, cwd, fork = false)
         return { id: threadId, text: answer };
       }
     }
-  }, signal);
+  }, signal, full);
 }

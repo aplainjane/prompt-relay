@@ -11,6 +11,9 @@ const clients = {
 const chat = byId('scroll');
 const input = byId('prompt');
 const dialog = byId('transfer');
+const accessDialog = byId('access-dialog');
+const accessCode = byId('access-code');
+const secureAccess = window.isSecureContext && (location.protocol === 'https:' || location.hostname === '127.0.0.1');
 const project = byId('project');
 const projectFilter = byId('project-filter');
 const projectChoices = new Map();
@@ -37,6 +40,9 @@ let destination = '';
 let targetRows = [];
 let forwarded = '';
 let toastTimer;
+let httpsPort = 18443;
+let fullAccess = false;
+let unlocking = false;
 
 function node(tag, className, label) {
   const el = document.createElement(tag);
@@ -81,11 +87,63 @@ function drawer(open) {
   byId('chat').inert = open;
 }
 
+function setAccess(full) {
+  fullAccess = full;
+  if (!full) {
+    if (typeof relayAccess !== 'undefined') relayAccess.lock();
+    accessCode.value = '';
+    accessDialog.close();
+  }
+  byId('access-read').setAttribute('aria-pressed', String(!full));
+  byId('access-full').setAttribute('aria-pressed', String(full));
+}
+
+byId('access-read').onclick = () => setAccess(false);
+byId('access-full').onclick = () => {
+  if (app !== 'codex' || fullAccess || stream || unlocking) return;
+  byId('access-insecure').hidden = secureAccess;
+  byId('access-form').hidden = !secureAccess;
+  byId('access-https').href = 'https://' + location.hostname + ':' + httpsPort + '/';
+  setMessage('access-error', '');
+  accessDialog.showModal();
+  if (secureAccess) accessCode.focus();
+};
+byId('access-cancel').onclick = () => accessDialog.close();
+accessDialog.onclose = () => { accessCode.value = ''; };
+byId('access-form').onsubmit = async event => {
+  event.preventDefault();
+  if (!secureAccess || !accessDialog.open || app !== 'codex' || unlocking) return;
+  unlocking = true;
+  byId('access-confirm').disabled = true;
+  setMessage('access-error', '');
+  const selected = project.value;
+  try {
+    if (typeof relayAccess === 'undefined') throw new Error('授权组件未加载，请刷新页面。');
+    const result = relayAccess.unlock(accessCode.value.replace(/[\s-]/g, ''));
+    accessCode.value = '';
+    await result;
+    // Closing the dialog or changing projects invalidates a pending unlock.
+    if (!accessDialog.open || selected !== project.value || !authenticated) return setAccess(false);
+    setAccess(true);
+    accessDialog.close();
+  } catch (error) {
+    accessCode.value = '';
+    setMessage('access-error', error.message);
+    accessCode.focus();
+  } finally {
+    unlocking = false;
+    byId('access-confirm').disabled = false;
+  }
+};
+window.addEventListener('pagehide', () => setAccess(false));
+
 function updateControls() {
   byId('send').hidden = Boolean(stream);
   checkSize();
   byId('forward-chat').disabled = Boolean(stream) || reading || !historyRows.length;
   byId('model').disabled = Boolean(stream);
+  byId('access-read').disabled = Boolean(stream);
+  byId('access-full').disabled = Boolean(stream) || loadingProjects || reading;
   project.disabled = id !== null || Boolean(stream) || loadingProjects;
   projectFilter.disabled = Boolean(stream);
   byId('stop').hidden = !stream;
@@ -119,6 +177,7 @@ function setOnline(value) {
 
 function lock(reason = '') {
   authenticated = false;
+  setAccess(false);
   statusEpoch++;
   readEpoch++;
   listEpoch++;
@@ -186,6 +245,7 @@ async function status() {
   try {
     const info = await request('status', undefined, AbortSignal.timeout?.(10000));
     if (epoch !== statusEpoch) return;
+    if (Number.isInteger(info.httpsPort) && info.httpsPort > 0 && info.httpsPort <= 65535) httpsPort = info.httpsPort;
     if (!info.authenticated) {
       if (authenticated) lock('登录已过期，请重新登录。');
       return;
@@ -257,6 +317,7 @@ function clientButtons(container, active, choose) {
 function setClient(key) {
   app = key;
   byId('model').hidden = app !== 'antigravity';
+  byId('access').hidden = app !== 'codex';
   byId('workspace').dataset.app = app;
   const client = clients[app];
   byId('client').replaceChildren(icon(client.icon), client.name);
@@ -290,6 +351,7 @@ function showProjectPath() {
 }
 
 function renderProjects() {
+  const previous = project.value;
   const all = new Map(projects.map(item => [item.id, item]));
   for (const row of sessions) {
     if (row.projectId && !all.has(row.projectId)) {
@@ -307,6 +369,7 @@ function renderProjects() {
     projectOptions(project, projects, defaultId ? '' : placeholder, projectChoices.get(app), defaultId);
   }
   byId('project-lock').hidden = id === null;
+  if (fullAccess && previous !== project.value) setAccess(false);
   project.disabled = id !== null || Boolean(stream) || loadingProjects;
   showProjectPath();
 }
@@ -439,6 +502,7 @@ function draftKey() {
 
 async function selectChat(key, row = null, extra = '') {
   if (stream) return;
+  setAccess(false);
   const epoch = ++readEpoch;
   drawer(false);
   if (input.value) drafts.set(draftKey(), input.value);
@@ -610,6 +674,16 @@ async function sendMessage(fork) {
     if (fork) payload.fork = true;
     if (id === null) payload.projectId = project.value;
     if (app === 'antigravity') payload.model = byId('model').value;
+    if (fullAccess) {
+      if (app !== 'codex' || !secureAccess || !relayAccess.enabled()) {
+        setAccess(false);
+        throw new Error('完全访问授权已过期，消息未发送。');
+      }
+      payload.access = 'full';
+      payload.proof = await relayAccess.sign(payload);
+      if (controller !== stream || controller.signal.aborted) return;
+      if (!fullAccess || !payload.proof) throw new Error('完全访问授权已失效，消息未发送。');
+    }
     const response = await request('send', payload, controller.signal);
     const final = await readStream(response, delta => {
       const follow = nearBottom();
@@ -635,6 +709,7 @@ async function sendMessage(fork) {
   } catch (error) {
     if (controller !== stream) return;
     const conflict = error.code === 'CODEX_BUSY' && app === 'codex' && id !== null;
+    if (error.code === 'ACCESS_DENIED') setAccess(false);
     if (conflict || !content.textContent) {
       outgoing.remove();
       reply.remove();
@@ -671,6 +746,7 @@ input.onkeydown = event => {
 byId('stop').onclick = () => stream?.abort();
 byId('search').oninput = () => renderList();
 project.onchange = () => {
+  setAccess(false);
   projectChoices.set(app, project.value);
   showProjectPath();
   checkSize();

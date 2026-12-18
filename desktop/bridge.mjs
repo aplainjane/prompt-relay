@@ -3,6 +3,7 @@ import { createInterface } from 'node:readline';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { listenLocal } from './loopback.mjs';
+import { accessGuard } from './access.mjs';
 import { catalog, selectDirectory } from './projects.mjs';
 import * as codex from './codex.mjs';
 import * as claude from './claude.mjs';
@@ -17,6 +18,7 @@ const apps = new Map(Object.entries({codex,claude,antigravity}));
 const allowed = new Map();
 const busy = new Set();
 const listing = new Map();
+const guard = accessGuard();
 
 function display(value) {
   return String(value || '')
@@ -36,9 +38,17 @@ async function sessions(app) {
   return result;
 }
 
-async function respond({app,id,action,text,model,projectId,fork = false}, delta, signal) {
+async function respond(message, delta, signal) {
+  const {app,id,action,text,model,projectId,fork = false,access = 'read'} = message;
   const client = apps.get(app);
   if (!client) throw new Error('客户端无效');
+  if (action === 'ticket') return guard.ticket(message.scope);
+  if (action === 'unlock') {
+    guard.verify(message);
+    return {ok:true};
+  }
+  if (access === 'full') guard.verify(message);
+  else if (access !== 'read' || message.proof != null) throw new Error('权限参数无效。');
   if (action === 'list') {
     const data = await sessions(app);
     return {
@@ -68,7 +78,7 @@ async function respond({app,id,action,text,model,projectId,fork = false}, delta,
   try {
     const cwd = id == null ? selectDirectory(app, (await sessions(app)).projects, projectId) : undefined;
     signal.throwIfAborted();
-    const answer = await client.send(id,text,delta,signal,model,cwd,fork);
+    const answer = await client.send(id,text,delta,signal,model,cwd,fork,access);
     if (!allowed.has(app)) allowed.set(app,new Set());
     allowed.get(app).add(answer.id);
     return {id:answer.id,text:display(answer.text)};
@@ -106,7 +116,7 @@ function connect() {
       reply({result});
     } catch (error) {
       const reason = error?.message || '';
-      reply({code:error?.code==='CODEX_BUSY' ? error.code : undefined,
+      reply({code:['CODEX_BUSY','ACCESS_DENIED'].includes(error?.code) ? error.code : undefined,
         error:/[\u4e00-\u9fff]/.test(reason)?display(reason).slice(0,180):'本机客户端暂时无法响应，请确认已登录并刷新。'});
     } finally {
       requests.delete(key);

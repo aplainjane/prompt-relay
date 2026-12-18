@@ -167,6 +167,15 @@ article { margin: 25px 0; overflow-wrap: anywhere; }
 #project:disabled { appearance: none; -webkit-text-fill-color: var(--ink); }
 #project-path { font-size: 12px; line-height: 1.5; max-height: 36px; overflow-y: auto; overflow-wrap: anywhere; color: var(--muted); margin: -5px 0 9px; }
 #model { margin-left: auto; flex-shrink: 0; max-width: 48%; padding: 6px 9px; color: var(--accent); background: var(--soft); border-radius: 6px; }
+#access { margin-left: auto; display: flex; flex: none; background: var(--wash); padding: 2px; border-radius: 8px; }
+#access button { padding: 6px 9px; white-space: nowrap; min-height: 32px; }
+#access-read[aria-pressed=true] { background: var(--soft); color: var(--accent); }
+#access-full[aria-pressed=true] { background: #ffeadb; color: #923a0d; }
+#access-dialog p { margin: 0 0 16px; }
+#access-dialog .field { margin: 6px 0 14px; }
+#access-confirm { width: 100%; }
+#access-error { margin-top: 10px; color: #a13718; overflow-wrap: anywhere; }
+#access-https { display: inline-flex; align-items: center; gap: 6px; color: var(--accent); }
 #jump { position: absolute; bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%); background: white; border: 1px solid var(--line); border-radius: 50%; box-shadow: 0 3px 10px #0001; }
 #compose {
   display: flex;
@@ -203,6 +212,7 @@ dialog .side-head { padding: 12px 0; }
   #messages { padding: 0 17px; }
   #bottom { padding: 6px 12px calc(12px + env(safe-area-inset-bottom)); }
   #login { padding: 30px 22px; }
+  #access button { min-height: 36px; }
   input, textarea { font-size: 16px; }
   .clients button { font-size: 12px; gap: 4px; padding: 8px 6px; }
   .clients { gap: 1px; }

@@ -9,6 +9,7 @@
   <script defer src="/lucide.min.js"></script>
   <script defer src="/nacl.min.js"></script>
   <script defer src="/lan.js"></script>
+  <script defer src="/access.js"></script>
   <script defer src="/app.js"></script>
 </head>
 <body>
@@ -84,6 +85,10 @@
             </select>
             <span id="project-lock" title="已有会话使用原项目" hidden><i data-lucide="lock-keyhole"></i></span>
           </label>
+          <div id="access" role="group" aria-label="Codex 权限">
+            <button id="access-read" type="button" aria-pressed="true" title="只读聊天">只读</button>
+            <button id="access-full" type="button" aria-pressed="false" aria-haspopup="dialog" title="允许 Codex 执行命令、联网和修改文件">完全访问</button>
+          </div>
           <select id="model" aria-label="Antigravity 模型" hidden>
             <option value="default">默认模型</option>
             <option value="sonnet">Claude Sonnet 5.5</option>
@@ -98,6 +103,26 @@
       </div>
     </main>
   </div>
+  <dialog id="access-dialog" aria-labelledby="access-title">
+    <div class="side-head">
+      <h2 id="access-title">Codex 完全访问</h2>
+      <button id="access-cancel" aria-label="取消" title="取消"><i data-lucide="x"></i></button>
+    </div>
+    <div id="access-insecure" hidden>
+      <p>完全访问需要受信任的 HTTPS 连接。请勿在 HTTP 页面输入授权码。</p>
+      <a id="access-https" target="_blank" rel="noopener noreferrer">打开 HTTPS 工作台<i data-lucide="external-link"></i></a>
+    </div>
+    <form id="access-form" method="dialog" autocomplete="off" hidden>
+      <p>此会话中的 Codex 可在电脑上执行命令、联网并修改文件，范围不限于项目目录。</p>
+      <label for="access-code">电脑端授权码</label>
+      <div class="field">
+        <i data-lucide="key-round"></i>
+        <input id="access-code" type="password" placeholder="24 位授权码" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+      </div>
+      <button class="primary" id="access-confirm">允许此会话完全访问</button>
+    </form>
+    <div id="access-error" role="alert" hidden></div>
+  </dialog>
   <dialog id="transfer" aria-labelledby="transfer-title">
     <div class="side-head">
       <h2 id="transfer-title">转发到</h2>
