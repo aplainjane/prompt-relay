@@ -2,6 +2,7 @@ import { jobStore } from './jobs.mjs';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { join } from 'node:path';
+import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { listenLocal } from './loopback.mjs';
 import { accessGuard } from './access.mjs';
@@ -28,7 +29,7 @@ function safeError(error) {
     message:/[\u4e00-\u9fff]/.test(reason)?display(reason).slice(0,180):'本机客户端暂时无法响应，请确认已登录并刷新。'};
 }
 const listing = new Map();
-const guard = accessGuard();
+const guard = accessGuard(join(process.env.LOCALAPPDATA || homedir(),'PromptRelay','access-preferences.json'));
 const catalogs = new Map();
 const quotas = new Map();
 

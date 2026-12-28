@@ -1,4 +1,6 @@
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { runInNewContext } from 'node:vm';
 import { test } from 'node:test';
@@ -32,7 +34,7 @@ function setup() {
   const stored = new Map();
   const reload = (login = scope, sendTicket = proof => guard.ticket(login, proof)) => runInNewContext(browser + '\nrelayAccess;', {
     window: { isSecureContext: true }, crypto, TextEncoder, AbortSignal,
-    sessionStorage: {
+    localStorage: {
       getItem: key => stored.get(key),
       setItem: (key, value) => stored.set(key, value),
       removeItem: key => stored.delete(key),
@@ -143,8 +145,54 @@ test('expired grants cannot be resumed or used to issue tickets',async t => {
   const tab=reload();
   await tab.restore();
   assert.equal(tab.enabled(),false);
+  assert.equal(tab.preferred('codex'),true);
   assert.equal(stored.size,0);
   assert.throws(()=>guard.ticket(scope,{app:'codex'}),denied);
+});
+
+test('a fresh login remembers each client but needs the password again',async()=>{
+  const {api,code,reload,stored}=setup();
+  await api.unlock(code,'codex');
+  await api.unlock(code,'claude');
+  api.lock();
+  assert.equal(stored.size,0);
+  const nextLogin=randomBytes(16).toString('hex');
+  const next=reload(nextLogin);
+  await next.restore();
+  assert(next.preferred('codex') && next.preferred('claude'));
+  assert.equal(next.enabled(),false);
+  await assert.rejects(next.sign(payload));
+  await assert.rejects(next.unlock('incorrect','codex'),denied);
+  assert.equal(next.enabled(),false);
+  await next.unlock(code,'claude');
+  await next.readOnly('codex');
+  const anotherTab=reload(nextLogin);
+  await anotherTab.restore();
+  assert.equal(anotherTab.enabled('claude'),true);
+  assert.equal(anotherTab.preferred('codex'),false);
+  await next.readOnly('claude');
+  assert.equal(anotherTab.changed('unrelated'),false);
+  assert(anotherTab.changed('relay.access.v1.claude'));
+  await anotherTab.restore();
+  assert.equal(anotherTab.enabled(),false);
+  assert.equal(anotherTab.preferred('claude'),false);
+});
+
+test('only boolean client preferences survive connector restarts',t=>{
+  const dir=mkdtempSync(join(tmpdir(),'relay-prefs-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const file=join(dir,'preferences.json');
+  const scope=randomBytes(16).toString('hex');
+  const guard=accessGuard(file);
+  const proof={app:'codex',restore:true};
+  assert.deepEqual(guard.ticket(scope,proof),{preferred:false});
+  const grant=guard.unlock(scope,'codex');
+  assert.deepEqual(JSON.parse(readFileSync(file,'utf8')),{codex:true,claude:false});
+  const restarted=accessGuard(file);
+  assert.deepEqual(restarted.ticket(scope,{...proof,resume:grant.resume}),{preferred:true});
+  assert.throws(()=>restarted.ticket(scope,{app:'codex'}),denied);
+  restarted.ticket(scope,{app:'codex',readOnly:true});
+  assert.deepEqual(accessGuard(file).ticket(scope,proof),{preferred:false});
 });
 
 test('restore can retry after disconnection and cannot undo a read-only click',async () => {

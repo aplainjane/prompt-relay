@@ -4,17 +4,21 @@ const relayAccess = (() => {
   const keys = new Map();
   const tokens = new Map();
   const versions = new Map();
+  const preferred = new Set();
   const apps = ['codex','claude'];
   const encode = text => new TextEncoder().encode(text);
   const name = app => 'relay.access.v1.' + app;
   const valid = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+  function storage() {
+    try { return localStorage; } catch { return sessionStorage; }
+  }
 
   function remember(app, token) {
     if (token) tokens.set(app,token);
     else tokens.delete(app);
     try {
-      if (token) sessionStorage.setItem(name(app),token);
-      else sessionStorage.removeItem(name(app));
+      if (token) storage().setItem(name(app),token);
+      else storage().removeItem(name(app));
     } catch { /* Private browsers may only allow in-memory grants. */ }
   }
 
@@ -26,6 +30,7 @@ const relayAccess = (() => {
   function lock(app) {
     if (!app) {
       for (const client of apps) forget(client);
+      preferred.clear();
       return;
     }
     const resume = tokens.get(app);
@@ -33,6 +38,13 @@ const relayAccess = (() => {
     if (resume) {
       return request('ticket',{proof:{app,resume,revoke:true}}).catch(()=>{});
     }
+  }
+  async function readOnly(app) {
+    if (!apps.includes(app)) return;
+    forget(app);
+    preferred.delete(app);
+    const result=await request('ticket',{proof:{app,readOnly:true}});
+    if (!result.ok) throw new Error('只读偏好未保存，请刷新后重试。');
   }
 
   async function importKey(key) {
@@ -42,12 +54,13 @@ const relayAccess = (() => {
 
   async function unlock(password, app) {
     if (!apps.includes(app) || !window.isSecureContext || !crypto.subtle) throw new Error('请从可信 HTTPS 入口授权。');
-    forget(app);
+    versions.set(app,(versions.get(app) || 0)+1);
     const revision = versions.get(app);
     const result = await request('unlock',{app,password});
     const key = await importKey(result.key);
     if (revision !== versions.get(app)) throw new Error('授权已取消。');
     keys.set(app,key);
+    preferred.add(app);
     if (valid(result.resume)) remember(app,result.resume);
   }
 
@@ -55,13 +68,22 @@ const relayAccess = (() => {
     if (!window.isSecureContext || !crypto.subtle) return;
     await Promise.all(apps.map(async app=>{
       let resume = tokens.get(app);
-      try { resume ||= sessionStorage.getItem(name(app)); } catch {}
-      if (!valid(resume)) return;
+      try { resume = storage().getItem(name(app)) || undefined; } catch {}
+      if (!valid(resume)) resume=undefined;
       // A click on Read-only must also revoke a grant while restore is in flight.
-      tokens.set(app,resume);
+      if (resume) tokens.set(app,resume);
       const revision = versions.get(app);
       try {
-        const result = await request('ticket',{proof:{app,resume}},AbortSignal.timeout?.(8000));
+        const result = await request('ticket',{proof:{app,restore:true,resume}},AbortSignal.timeout?.(8000));
+        if (revision !== versions.get(app)) return;
+        if (result.preferred) preferred.add(app);
+        else preferred.delete(app);
+        if (!resume || !result.key) {
+          keys.delete(app);
+          tokens.delete(app);
+          try { if (resume && storage().getItem(name(app))===resume) storage().removeItem(name(app)); } catch {}
+          return;
+        }
         const key = await importKey(result.key);
         if (revision !== versions.get(app)) return;
         keys.set(app,key);
@@ -86,5 +108,14 @@ const relayAccess = (() => {
     return {nonce,mac};
   }
 
-  return {unlock,restore,sign,lock,enabled:app=>app ? keys.has(app) : keys.size>0};
+  function changed(key) {
+    const app=apps.find(client=>name(client)===key);
+    if (!app) return false;
+    versions.set(app,(versions.get(app) || 0)+1);
+    keys.delete(app);
+    tokens.delete(app);
+    return true;
+  }
+  return {unlock,restore,sign,lock,readOnly,changed,preferred:app=>preferred.has(app),
+    enabled:app=>app ? keys.has(app) : keys.size>0};
 })();

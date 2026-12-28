@@ -94,6 +94,8 @@ let httpsPort = 18443;
 let fullAccess = false;
 let unlocking = false;
 let restoringAccess = false;
+const reminded = new Set();
+let restoreAgain = false;
 
 function node(tag, className, label) {
   const el = document.createElement(tag);
@@ -153,6 +155,13 @@ function syncAccess() {
   setAccess(secureAccess && authenticated && typeof relayAccess !== 'undefined' && relayAccess.enabled(app));
   updateControls();
 }
+function remindAccess() {
+  if (!secureAccess || !authenticated || !online || fullAccess || restoringAccess || unlocking ||
+      app==='antigravity' || reminded.has(app) || typeof relayAccess==='undefined' ||
+      !relayAccess.preferred(app) || document.querySelector('dialog[open]') ||
+      (stream && stream.access!=='full')) return;
+  openAccess(true);
+}
 async function restoreAccess() {
   if (!secureAccess || !authenticated || !online || restoringAccess || typeof relayAccess==='undefined') return;
   const token=generation;
@@ -160,28 +169,42 @@ async function restoreAccess() {
   updateControls();
   try {
     await relayAccess.restore();
-    if (token===generation) syncAccess();
   } finally {
     if (token===generation) {
       restoringAccess=false;
-      updateControls();
+      syncAccess();
+      if (restoreAgain) {
+        restoreAgain=false;
+        restoreAccess();
+      } else remindAccess();
     }
   }
 }
-byId('access-read').onclick = () => {
-  if (typeof relayAccess !== 'undefined') relayAccess.lock(app);
+byId('access-read').onclick = async () => {
+  if (!secureAccess || typeof relayAccess==='undefined' || stream) return;
+  const client=app;
+  reminded.delete(client);
+  const save=relayAccess.readOnly(client);
   setAccess(false);
+  updateControls();
+  try { await save; }
+  catch { toast('当前页面已切为只读，工作站未确认保存，请重试。'); }
 };
-byId('access-full').onclick = () => {
+function openAccess(reminder=false) {
   if (app === 'antigravity' || fullAccess || (stream && stream.access!=='full') || unlocking) return;
+  reminded.add(app);
+  byId('access-reminder').hidden=byId('access-skip').hidden=!reminder;
+  byId('access-reminder').textContent=clients[app].name+' 上次使用了完全访问。请再次输入工作台密码，验证前保持只读。';
+  byId('access-confirm').textContent=reminder?'验证并恢复完全访问':'确认开启完全访问';
   byId('access-insecure').hidden = secureAccess;
   byId('access-form').hidden = !secureAccess;
   byId('access-https').href = 'https://' + location.hostname + ':' + httpsPort + '/';
   setMessage('access-error', '');
   accessDialog.showModal();
   if (secureAccess) accessCode.focus();
-};
-byId('access-cancel').onclick = () => accessDialog.close();
+}
+byId('access-full').onclick = () => openAccess();
+byId('access-skip').onclick = byId('access-cancel').onclick = () => accessDialog.close();
 accessDialog.onclose = () => { accessCode.value = ''; };
 byId('access-form').onsubmit = async event => {
   event.preventDefault();
@@ -189,21 +212,22 @@ byId('access-form').onsubmit = async event => {
   unlocking = true;
   byId('access-confirm').disabled = true;
   setMessage('access-error', '');
-  const selected = project.value;
   const client = app;
+  const token = generation;
   try {
     if (typeof relayAccess === 'undefined') throw new Error('授权组件未加载，请刷新页面。');
     const result = relayAccess.unlock(accessCode.value, app);
     accessCode.value = '';
     await result;
-    // Closing the dialog or changing projects invalidates a pending unlock.
-    if (!accessDialog.open || selected !== project.value || !authenticated || client!==app) {
+    if (token!==generation) return;
+    if (!accessDialog.open || !authenticated || client!==app) {
       relayAccess.lock(client);
       return syncAccess();
     }
     setAccess(true);
     accessDialog.close();
   } catch (error) {
+    if (token!==generation || !accessDialog.open || client!==app) return;
     accessCode.value = '';
     setMessage('access-error', error.message);
     accessCode.focus();
@@ -215,6 +239,12 @@ byId('access-form').onsubmit = async event => {
 };
 window.addEventListener('pageshow', event => {
   if (event.persisted && authenticated) status().then(restoreAccess);
+});
+window.addEventListener('storage', event=>{
+  if (!authenticated || !secureAccess || typeof relayAccess==='undefined' || !relayAccess.changed(event.key)) return;
+  syncAccess();
+  if (restoringAccess) restoreAgain=true;
+  else restoreAccess();
 });
 
 function updateControls() {
@@ -274,6 +304,8 @@ function lock(reason = '') {
   if (typeof relayAccess !== 'undefined') relayAccess.lock();
   try { sessionStorage.removeItem('relay.client'); } catch {}
   restoringAccess=false;
+  restoreAgain=false;
+  reminded.clear();
   setAccess(false);
   statusEpoch++;
   readEpoch++;
@@ -1053,6 +1085,7 @@ async function selectChat(key, row = null, extra = '', files = [], task = null) 
   paintHistory(base || []);
   resize();
   updateControls();
+  remindAccess();
   if (stream) {
     mountJob(stream);
     if (stream.local) failJob(stream,stream);
@@ -1392,6 +1425,7 @@ function failJob(j,error) {
   if (j.state!=='stopped') j.state='failed';
   if (j.code==='ACCESS_DENIED') {
     relayAccess.lock(j.app);
+    reminded.delete(j.app);
     syncAccess();
   }
   if (stream!==j) { renderTasks(); return; }
@@ -1411,6 +1445,7 @@ function failJob(j,error) {
   renderFiles();
   setMessage('warning',j.error);
   releaseJob(j);
+  remindAccess();
 }
 
 async function stopJob() {
@@ -1508,7 +1543,12 @@ async function steerJob() {
     toast(j.app==='antigravity'?'已加入当前会话的队列':'已补发到 '+clients[j.app].name);
   } catch (error) {
     if (token!==generation) return;
-    if (error.code==='ACCESS_DENIED') { relayAccess.lock(j.app); syncAccess(); }
+    if (error.code==='ACCESS_DENIED') {
+      relayAccess.lock(j.app);
+      reminded.delete(j.app);
+      syncAccess();
+      remindAccess();
+    }
     toast(error.message);
   } finally {
     j.delivering=false;

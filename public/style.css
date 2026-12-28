@@ -250,6 +250,8 @@ article { margin: 25px 0; overflow-wrap: anywhere; }
 #access-dialog p { margin: 0 0 16px; }
 #access-dialog .field { margin: 6px 0 14px; }
 #access-confirm { width: 100%; }
+#access-reminder { padding: 10px 12px; color: #82370e; background: #fff2e6; border-radius: 9px; }
+#access-skip { width: 100%; margin-top: 6px; }
 #access-error { margin-top: 10px; color: #a13718; overflow-wrap: anywhere; }
 #access-https { display: inline-flex; align-items: center; gap: 6px; color: var(--accent); }
 #jump { position: absolute; bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%); background: white; border: 1px solid var(--line); border-radius: 50%; box-shadow: 0 3px 10px #0001; }

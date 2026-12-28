@@ -170,14 +170,16 @@
       <a id="access-https" target="_blank" rel="noopener noreferrer">打开 HTTPS 工作台<i data-lucide="external-link"></i></a>
     </div>
     <form id="access-form" method="dialog" autocomplete="off" hidden>
+      <p id="access-reminder" hidden></p>
       <p id="access-description">此会话中的 Codex 可在电脑上执行命令、联网并修改文件，范围不限于项目目录。</p>
-      <p>当前标签页内，该客户端的所有会话均生效。刷新或切换客户端会保留授权。切回只读或退出登录即可取消。</p>
+      <p>对该客户端的所有会话生效。重新登录后需要再次验证密码。切回只读可取消记忆。</p>
       <label for="access-code">工作台登录密码</label>
       <div class="field">
         <i data-lucide="key-round"></i>
         <input id="access-code" type="password" placeholder="再次输入登录密码" maxlength="256" autocomplete="current-password" autocapitalize="off" spellcheck="false" required>
       </div>
       <button class="primary" id="access-confirm">确认开启完全访问</button>
+      <button type="button" id="access-skip" hidden>暂时只读</button>
     </form>
     <div id="access-error" role="alert" hidden></div>
   </dialog>
