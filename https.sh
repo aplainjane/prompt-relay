@@ -55,7 +55,7 @@ if [[ ! -s "$output/cert.pem" ]] || ! openssl x509 -in "$output/cert.pem" -check
     ! openssl x509 -in "$output/cert.pem" -noout -checkip "$ip" | grep -q 'does match'; then
   "${container[@]}" -v "$PWD/$state:/acme:rw" -p 443:8443/tcp "$image" \
     bash /acme.sh --home /acme --server "$ca" --issue --alpn --listen-v4 --tlsport 8443 \
-    --cert-profile shortlived --keylength ec-256 --days 3 -d "$ip" \
+    --cert-profile shortlived --keylength ec-384 --days 3 -d "$ip" \
     --key-file /acme/output/key.pem --fullchain-file /acme/output/cert.pem --no-color
 fi
 node --input-type=module - "$ip" "$output" <<'JS'

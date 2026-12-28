@@ -83,7 +83,7 @@ export function listenLocal() {
   try {
     const privateCA = new URL('./relay-ca.pem', import.meta.url);
     const ca = existsSync(privateCA) ? [...rootCertificates, readFileSync(privateCA)] : undefined;
-    const target = { host, port, ca, hostHeader: host + ':' + port };
+    const target = { host, port, ca, hostHeader: new URL('https://' + host + ':' + port).host };
     const server = createServer((req, res) => forward(req, res, target));
     server.on('error', error => console.error(
       error.code === 'EADDRINUSE' ? '本机网页端口 18444 已占用' : '本机网页入口启动失败，错误码 ' + error.code,

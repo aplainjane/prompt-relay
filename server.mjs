@@ -1,6 +1,6 @@
 import { createServer as httpsServer } from 'node:https';
 import { createServer as httpServer } from 'node:http';
-import { createServer as socketServer } from 'node:net';
+import { BlockList, createServer as socketServer, isIPv4 } from 'node:net';
 import { createInterface } from 'node:readline';
 import { randomBytes } from 'node:crypto';
 import { accountStore } from './auth.mjs';
@@ -15,7 +15,17 @@ const host = process.env.RELAY_HOST;
 if (!host || !/^[a-z0-9.-]+$/i.test(host)) throw new Error('Set RELAY_HOST in .env');
 const port = Number(process.env.RELAY_PORT || 18443);
 const httpPort = Number(process.env.RELAY_HTTP_PORT || 18444);
-const origin = 'https://' + host + ':' + port;
+const origin = new URL('https://' + host + ':' + port).origin;
+const lanOrigin = new URL('http://' + host + ':' + httpPort).origin;
+const networks = process.env.RELAY_ALLOWED_IPV4?.trim();
+const allowedSources = new BlockList();
+if (networks) {
+  for (const cidr of networks.split(',')) {
+    const [address, prefix = '32', ...extra] = cidr.trim().split('/');
+    if (!isIPv4(address) || !/^\d{1,2}$/.test(prefix) || extra.length) throw new Error('Invalid RELAY_ALLOWED_IPV4');
+    allowedSources.addSubnet(address, Number(prefix));
+  }
+}
 const sessionAge = 12 * 3600;
 const sessions = new Map();
 const attempts = new Map();
@@ -141,10 +151,12 @@ async function handle(req,res) {
   res.setHeader('Referrer-Policy','no-referrer');
   res.setHeader('Content-Security-Policy',"default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'");
   const ip = req.socket.remoteAddress;
+  if (networks && (!isIPv4(ip) || !allowedSources.check(ip))) return fail(res,403,'请从允许的网络访问。');
   const lan = !req.socket.encrypted;
-  const address = host+':'+(lan?httpPort:port);
-  const expectedOrigin = lan ? 'http://'+address : origin;
-  if (req.headers.host !== address) return fail(res,403,'访问受限。');
+  const expectedOrigin = lan ? lanOrigin : origin;
+  if (req.headers.host !== new URL(expectedOrigin).host && req.headers.host !== host+':'+(lan?httpPort:port)) {
+    return fail(res,403,'访问受限。');
+  }
   let method=req.method;
   let url = new URL(req.url,expectedOrigin);
   let path = url.pathname;

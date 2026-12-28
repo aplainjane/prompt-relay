@@ -16,9 +16,50 @@ systemctl --user enable --now "$PWD/prompt-relay.service"
 ```
 
 4. 在 Windows 项目根目录执行 `npm ci --ignore-scripts`，安装连接器及文档处理依赖。配置独立的 `.env`。设置 `RELAY_SSH` 为 SSH 主机别名，`RELAY_DIR` 为相对登录目录的部署目录，`RELAY_WORKSPACE` 为 Codex 工作区，`CAGE_EXE` 和可选的 `AGY_EXE` 为本机程序路径。默认查找 `desktop/agy.exe`。公开受信任的证书可直接使用。若使用私有 CA，将签发机构的公开证书以 PEM 格式放入 `desktop/relay-ca.pem`。
-5. 用 `node desktop/bridge.mjs` 启动连接器。可通过 Windows 任务计划程序将该命令设为登录时运行。浏览器打开 Windows 本机入口，按下面的步骤创建账号。
+5. 用 `node desktop/bridge.mjs` 在前台启动连接器，或按下方说明安装登录自启动任务。浏览器打开 Windows 本机入口，按下面的步骤创建账号。
 
 服务器通过私有 Unix 套接字与 SSH 连接器通信。会话列表和正文按需从本机读取。部署账号具有访问中转数据的权限，应使用受信任的服务器。真实主机配置、证书、认证哈希、客户端二进制及会话文件均在源码仓库之外。
+
+## Windows 登录自启动
+
+在已登录 Codex、Claude Cage 或 Antigravity 的 Windows 账号下打开 PowerShell，进入项目根目录。请先确认 SSH 主机密钥和免交互登录正常，完成上面的依赖安装和 `.env` 配置。若正在前台运行连接器，先退出前台进程。
+
+```powershell
+.\desktop\install-startup.ps1
+Get-ScheduledTask -TaskName 'Prompt Relay Desktop'
+```
+
+安装脚本会立即启动连接器，并注册当前用户的登录触发器。电脑重启后需要先登录 Windows，连接器才能使用该账号的客户端和 SSH 凭据。异常退出后每分钟重试一次，最多五次。SSH 中断时连接器会自行重连。
+
+脚本默认保留同名任务。移动项目目录或更换 Node.js 路径后，用 `.\desktop\install-startup.ps1 -Replace` 更新定义，再按[日常使用](#日常使用)中的命令重启任务。加 `-WhatIf` 可先预览。仅取消自启动可用 `Disable-ScheduledTask -TaskName 'Prompt Relay Desktop'`。
+
+## 仅使用 HTTPS 443
+
+只希望设备通过 `https://<服务器 IPv4>/` 访问时，可在 Linux 和 Windows 的 `.env` 中都设置以下两项。
+
+```dotenv
+RELAY_PORT=443
+RELAY_HTTP_PORT=0
+```
+
+建议在 Linux 的 `.env` 里设置 `RELAY_ALLOWED_IPV4`，用逗号分隔受信任的 IPv4 地址或 CIDR 网段。例如 `RELAY_ALLOWED_IPV4=127.0.0.1,192.168.10.0/24`。请根据手机和工作站的实际来源地址调整，特别是跨子网或 VPN 场景。留空时不按来源地址过滤。应用会检查 TCP 对端地址，反向代理和 NAT 可能改变这个地址。还应在网络边界限制入站连接。
+
+下列方式适合已配置 Docker 并使用上方 systemd 模板的服务器。先确认证书已就位、443 空闲，且部署账号有 Docker 使用权限。在 Linux 项目根目录执行。
+
+```bash
+docker pull node:22-bookworm-slim
+mkdir -p ~/.config/systemd/user/prompt-relay.service.d
+cp https-only.conf.example ~/.config/systemd/user/prompt-relay.service.d/https.conf
+systemctl --user daemon-reload
+systemctl --user restart prompt-relay.service
+systemctl --user is-enabled prompt-relay.service
+loginctl enable-linger "$USER"
+docker port prompt-relay-https
+```
+
+确保 Docker 随系统启动。服务由 systemd 管理，以部署账号的 UID 运行容器，异常退出后约 10 秒重启。Windows 端也要重启连接器。本机代理仅监听 `127.0.0.1`。离线服务器已有兼容 glibc 的可信镜像和独立的 `/usr/bin/node` 时，可将镜像 ID 保存到 `private/relay-base-image` 并跳过拉取，将在容器中只读挂载主机的 Node。
+
+**证书选择**　下方公网 IP 申请脚本需要独占 443，不能与此单端口模式同时运行。只在内网使用时，可选择私有 CA 并在每台设备上验证、安装其公开证书。已有域名时也可用 DNS-01 验证域名，通过内部 DNS 将域名解析到服务器，使用匹配的 HTTPS 域名入口。这样签发机构无需从公网连接工作台。域名方案需另行配置反向代理和主机名校验。
 
 ## 申请公网 IP 证书
 
@@ -132,7 +173,7 @@ Stop-ScheduledTask -TaskName 'Prompt Relay Desktop'
 Start-ScheduledTask -TaskName 'Prompt Relay Desktop'
 ```
 
-服务器重启会清除网页登录状态。连接器会自动重连，并尝试启动用户服务。若要完全停机，先停 Windows 任务，再在服务器执行 `systemctl --user stop prompt-relay.service`。
+服务器重启会清除网页登录状态。通过 `loginctl show-user "$USER" -p Linger` 确认 Linux 账号已启用免登录启动。连接器会自动重连，并尝试启动用户服务。若要完全停机，先停 Windows 任务，再在服务器执行 `systemctl --user stop prompt-relay.service`。
 
 ## 访问
 

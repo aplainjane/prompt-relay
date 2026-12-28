@@ -1,0 +1,7 @@
+[Service]
+ExecStart=
+ExecStart=/usr/bin/bash serve-443.sh
+ExecStop=/usr/bin/docker stop -t 8 prompt-relay-https
+Restart=always
+RestartSec=10
+TimeoutStopSec=20
