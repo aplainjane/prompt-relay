@@ -1,23 +1,38 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { isAbsolute } from 'node:path';
+import { realpathSync, statSync } from 'node:fs';
+import { isAbsolute, win32 } from 'node:path';
 import { createInterface } from 'node:readline';
+import { promisify } from 'node:util';
 
-const loginHint = 'Cage 内的 Claude Desktop Code 会话只读。独立 Claude Code CLI 尚未登录。';
+const execute = promisify(execFile);
+const loginHint = '请在电脑上运行 cage login，完成 Claude Code 授权后刷新。';
 let needsLogin = false;
-export function notice() { return needsLogin ? loginHint : 'Desktop Code 会话只读。新会话和 CLI 续聊使用 Cage 内的 Claude Code CLI。'; }
+export function notice() { return needsLogin ? loginHint : ''; }
 const sessionId = /^(?:local_)?[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
-// Executed by the guest's Node runtime. Keep transcript files inside the VM.
-// The program is constant; mode and UUID are argv, and user input is JSON on stdin.
-async function inCage() {
+export function isCliEntry(value) {
+  return value === 'cli' || value === 'sdk-cli';
+}
+
+// Read the guest's transcripts by Claude UUID. The workbench's own record IDs
+// cannot be used with --resume, and Desktop may own several transcript segments.
+async function inCage(isCliEntry) {
   const fs = require('node:fs');
   const path = require('node:path');
   const os = require('node:os');
   const { createInterface } = require('node:readline');
-  const { spawn, spawnSync } = require('node:child_process');
-  const [mode, id] = process.argv.slice(1);
-  const root = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'projects');
+  const [mode, selected, id] = process.argv.slice(1);
+  const legacy = path.join(os.homedir(), '.claude', 'projects');
+  let active;
+  if (selected && fs.existsSync(selected)) {
+    const real = fs.realpathSync(selected);
+    const rel = path.relative(os.homedir(), real);
+    if (real === legacy || /^\.local\/share\/(?:workbench|cage)\/claude-accounts\/[a-f0-9]{24}\/config\/projects$/.test(rel)) {
+      active = real;
+    }
+  }
 
   function textOf(entry) {
     if (entry.type !== 'user' && entry.type !== 'assistant') return '';
@@ -32,17 +47,19 @@ async function inCage() {
     return text.trim();
   }
 
-  async function inspect(files) {
+  async function inspect(file, uuid, linked = false) {
     const messages = [];
     let bytes = 0;
     let title = '';
     let cwd;
-    for (const { file, uuid } of files) {
-      const lines = createInterface({ input: fs.createReadStream(file), crlfDelay: Infinity });
+    const input = fs.createReadStream(file);
+    const lines = createInterface({ input, crlfDelay: Infinity });
+    try {
       for await (const line of lines) {
         let entry;
         try { entry = JSON.parse(line); } catch { continue; }
         if (entry.sessionId !== uuid) continue;
+        if (!linked && !title && entry.type === 'user' && !isCliEntry(entry.entrypoint)) return;
         const text = textOf(entry);
         if (!text) continue;
         if (!title && entry.type === 'user') {
@@ -57,8 +74,11 @@ async function inCage() {
           bytes -= Buffer.byteLength(JSON.stringify(messages.shift())) + 1;
         }
       }
+    } finally {
+      lines.close();
+      input.destroy();
     }
-    return { title, cwd, messages };
+    if (title) return { title, cwd, messages };
   }
 
   // Cage exposes shared Windows folders as Linux SSHFS mounts. A stale transcript
@@ -81,35 +101,49 @@ async function inCage() {
     }
   }
 
-  const summaries = [];
-  let loggedIn;
-  if (mode === 'list' || mode === 'send') {
-    const auth = spawnSync('claude', ['auth', 'status', '--json'], {
-      encoding: 'utf8', timeout: 10000, stdio: ['ignore','pipe','ignore'],
+  // Follow Cage's live registry, including idle and paused clients. A failed
+  // probe permits viewing history but never authorizes a second writer.
+  function liveIds() {
+    const { spawnSync } = require('node:child_process');
+    const run = spawnSync('claude', ['agents', '--json'], {
+      env: { ...process.env, CLAUDE_CONFIG_DIR: path.dirname(active) },
+      timeout: 10000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
     });
-    try { loggedIn = JSON.parse(auth.stdout).loggedIn; } catch {}
-    console.log(JSON.stringify({ relayAuthRequired: loggedIn !== true }));
-    if (mode === 'send' && loggedIn !== true) return;
-  }
-  const transcripts = new Map();
-  const projects = fs.existsSync(root) ? fs.readdirSync(root, { withFileTypes: true }) : [];
-  for (const project of projects) {
-    if (!project.isDirectory()) continue;
-    const folder = path.join(root, project.name);
-    for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
-      if (!entry.isFile() || !/^[a-f0-9-]{36}\.jsonl$/i.test(entry.name)) continue;
-      const uuid = entry.name.slice(0, -6);
-      const file = path.join(folder, entry.name);
-      transcripts.set(uuid, { uuid, file, project: project.name, updatedAt: Math.floor(fs.statSync(file).mtimeMs) });
-    }
+    if (run.status !== 0) return null;
+    try {
+      const ids = new Set();
+      for (const row of JSON.parse(run.stdout)) {
+        if (!Number.isInteger(row.pid) || row.pid <= 0 || !row.sessionId) return null;
+        try {
+          const stat = fs.readFileSync('/proc/' + row.pid + '/stat', 'utf8');
+          if (!/[ZXx]/.test(stat[stat.lastIndexOf(') ') + 2])) ids.add(row.sessionId);
+        } catch (error) {
+          if (error.code !== 'ENOENT') return null;
+        }
+      }
+      return ids;
+    } catch { return null; }
   }
 
-  // A Desktop Code session can span several local CLI transcripts. Never
-  // infer a match from a title or timestamp, or send to the linked CLI IDs.
+  const summaries = [];
+  const files = new Map();
+  if (active) {
+    for (const project of fs.readdirSync(active, { withFileTypes: true })) {
+      if (!project.isDirectory()) continue;
+      const folder = path.join(active, project.name);
+      for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+        if (!entry.isFile() || !/^[a-f0-9-]{36}\.jsonl$/i.test(entry.name)) continue;
+        const uuid = entry.name.slice(0, -6);
+        const file = path.join(folder, entry.name);
+        files.set(uuid, files.has(uuid) ? null : { file, project: project.name });
+      }
+    }
+  }
   const desktopRoot = path.join(os.homedir(), '.config', 'Claude', 'claude-code-sessions');
-  const metadata = fs.existsSync(desktopRoot) ? fs.globSync('*/*/local_*.json', { cwd: desktopRoot }) : [];
-  const accounts = new Set(metadata.map(file => path.dirname(file)));
-  const desktopIds = new Set();
+  const metadata = active && fs.existsSync(desktopRoot) ? fs.globSync('*/*/local_*.json', { cwd: desktopRoot }) : [];
+  const singleProfile = new Set(metadata.map(f => path.dirname(f))).size === 1;
+  const owners = new Map();
+  const desktop = [];
   for (const relative of metadata) {
     const file = path.join(desktopRoot, relative);
     let meta;
@@ -118,170 +152,223 @@ async function inCage() {
       meta = JSON.parse(fs.readFileSync(file, 'utf8'));
     } catch { continue; }
     const prior = Array.isArray(meta.priorCliSessionIds) ? meta.priorCliSessionIds : [];
-    const refs = new Set([...prior, meta.cliSessionId].filter(Boolean));
-    for (const uuid of refs) desktopIds.add(uuid);
-    // Without a reliable account selector, avoid exposing an inactive profile.
-    if (accounts.size !== 1 || meta.isArchived || path.basename(file, '.json') !== meta.sessionId) continue;
-    if (id && id !== meta.sessionId) continue;
-    const cwd = typeof meta.cwd === 'string' && path.isAbsolute(meta.cwd) ? meta.cwd : '';
-    const project = cwd.replace(/[^a-zA-Z0-9]/g, '-');
-    const parts = Array.from(refs, uuid => transcripts.get(uuid))
-      .filter(part => part && part.project === project)
-      .sort((a, b) => a.updatedAt - b.updatedAt);
-    if (mode === 'read') {
-      const { messages } = await inspect(parts);
-      console.log(JSON.stringify({ messages }));
-      return;
+    const refs = [...new Set([...prior, meta.cliSessionId].filter(Boolean))];
+    for (const ref of refs) owners.set(ref, (owners.get(ref) || 0) + 1);
+    if (singleProfile && !meta.isArchived && path.basename(relative, '.json') === meta.sessionId &&
+        typeof meta.cwd === 'string' && path.isAbsolute(meta.cwd)) {
+      desktop.push({ meta, refs });
     }
-    const title = typeof meta.title === 'string' ? meta.title.trim().slice(0, 100) : '';
-    summaries.push({
-      id: meta.sessionId, title: 'Desktop · ' + (title || '未命名对话'), cwd,
-      updatedAt: Number(meta.lastActivityAt || meta.createdAt), readOnly: true,
-      note: parts.length ? '这是 Desktop Code 的本地历史片段。请在 Cage 的 Claude Desktop 中继续对话。' :
-        '本机只保存了这条会话的标题和项目。请在 Cage 的 Claude Desktop 中查看正文和继续对话。',
-    });
   }
 
-  let cwd;
-  for (const part of transcripts.values()) {
-    if (desktopIds.has(part.uuid) || (id && id !== part.uuid)) continue;
-    const item = await inspect([part]);
+  function add(row, resumable) {
+    const mounted = available(row.cwd);
+    row.readOnly = !resumable || !mounted;
+    if (!resumable) row.note = '未找到当前会话段，仅可查看历史。';
+    else if (!mounted) row.note = '原项目暂时不可用，请在 Cage 中重新挂载。';
+    summaries.push(row);
+  }
+  for (const { meta, refs } of desktop) {
+    const project = meta.cwd.replace(/[^a-zA-Z0-9]/g, '-');
+    const matching = refs.filter(ref => owners.get(ref) === 1 && files.get(ref)?.project === project);
+    if (!matching.length) continue;
+    const current = matching.includes(meta.cliSessionId);
+    // Pin the UI to the exact current UUID. If Desktop rotates it while
+    // the page is open, the old UUID disappears on revalidation.
+    const key = current ? meta.cliSessionId : meta.sessionId;
+    if (id && id !== key) continue;
+    const selectedId = current ? key : matching.at(-1);
+    const { file } = files.get(selectedId);
+    if (mode === 'read') {
+      const item = await inspect(file, selectedId, true);
+      console.log(JSON.stringify({ messages: item?.messages || [] }));
+      return;
+    }
+    const title = typeof meta.title === 'string' && meta.title.trim() || '未命名对话';
+    add({ id: key, title: 'Desktop · ' + title.slice(0,100), cwd: meta.cwd,
+      updatedAt: Math.max(Number(meta.lastActivityAt) || 0, fs.statSync(file).mtimeMs),
+      note: '通过 Claude Code 接续当前记录，Desktop 窗口可能不会同步显示。' }, current);
+  }
+  for (const [uuid, record] of files) {
+    if (!record || owners.has(uuid) || (id && id !== uuid)) continue;
+    const item = await inspect(record.file, uuid);
+    if (!item) continue;
     if (mode === 'read') {
       console.log(JSON.stringify({ messages: item.messages }));
       return;
     }
-    const matched = item.cwd?.replace(/[^a-zA-Z0-9]/g, '-') === part.project;
-    const current = matched && available(item.cwd);
-    if (item.title) summaries.push({
-      id: part.uuid, title: 'CLI · ' + item.title, cwd: matched ? item.cwd : '', updatedAt: part.updatedAt,
-      readOnly: !current || !loggedIn,
-      note: !current ? '原项目暂时不可用，请在 Cage 中重新挂载。' :
-        !loggedIn ? '请在 Cage 的独立 Claude Code 终端执行 /login 后刷新。' : '',
-    });
-    if (id && current) cwd = item.cwd;
-  }
-  if (mode === 'list') {
-    console.log(JSON.stringify({ summaries }));
-    return;
+    const matched = item.cwd?.replace(/[^a-zA-Z0-9]/g, '-') === record.project;
+    add({ id: uuid, title: 'CLI · ' + item.title, cwd: matched ? item.cwd : '',
+      updatedAt: fs.statSync(record.file).mtimeMs }, true);
   }
   if (mode === 'read') throw new Error('Unavailable session');
-  const defaultDir = process.cwd();
-  const directories = new Set(summaries.sort((a, b) => b.updatedAt - a.updatedAt)
-    .map(item => item.cwd).filter(available));
-  for (const dir of shares) if (available(dir)) directories.add(dir);
-  if (mode === 'projects') {
-    const projects = Array.from(directories, dir => ({
-      cwd: dir, label: path.basename(dir), default: dir === defaultDir,
-    }));
-    console.log(JSON.stringify({ projects }));
-    return;
+  if (active && summaries.length) {
+    const running = liveIds();
+    for (const row of summaries) {
+      if (!row.readOnly && (!running || running.has(row.id))) {
+        row.readOnly = true;
+        row.note = running ? '会话正被占用，请先退出 Desktop 或终端中的这条会话，再刷新。' : '暂时无法确认会话占用状态，请稍后刷新。';
+      }
+    }
   }
-  if (mode !== 'send') throw new Error('Unsupported operation');
-  process.stdin.setEncoding('utf8');
-  let input = '';
-  for await (const chunk of process.stdin) input += chunk;
-  const prompt = JSON.parse(input);
-  if (!id) cwd = prompt.cwd || defaultDir;
-  if (!directories.has(cwd) || !available(cwd)) {
-    console.log(JSON.stringify({ unavailableProject: true }));
-    return;
-  }
-  const options = [
-    '--print', '--safe-mode', '--disable-slash-commands', '--strict-mcp-config',
-    '--tools', '', '--permission-mode', 'dontAsk', '--permission-prompts', 'none',
-    '--no-chrome', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
-  ];
-  if (id) options.push('--resume', id);
-  const cli = spawn('claude', options, { cwd, shell: false, stdio: ['pipe', 'inherit', 'ignore'] });
-  cli.stdin.on('error', () => { process.exitCode = 1; });
-  cli.stdin.end(prompt.text);
-  for (const signal of ['SIGTERM', 'SIGHUP', 'SIGINT']) {
-    process.on(signal, () => cli.kill(signal));
-  }
-  cli.on('error', () => { process.exitCode = 1; });
-  cli.on('close', code => { process.exitCode = code ?? 1; });
+  const directories = new Set(shares.filter(available));
+  for (const item of summaries) if (available(item.cwd)) directories.add(item.cwd);
+  console.log(JSON.stringify({ summaries, directories: [...directories] }));
 }
 
-const guestProgram = '(' + inCage.toString() + ')().catch(() => { process.exitCode = 1; })';
+const guestProgram = '(' + inCage.toString() + ')(' + isCliEntry.toString() + ').catch(() => { process.exitCode = 1; })';
 
-async function invoke(mode, id, input, onEvent, signal) {
-  const cage = process.env.CAGE_EXE;
-  if (!cage || !isAbsolute(cage)) throw new Error('请将 CAGE_EXE 设置为 cage.exe 的绝对路径');
-  if (id !== null && (typeof id !== 'string' || !sessionId.test(id))) {
-    throw new Error('Claude Cage 会话 ID 无效');
+function executable() {
+  const file = process.env.CAGE_EXE;
+  if (!file || !isAbsolute(file)) throw new Error('请将 CAGE_EXE 设置为 cage.exe 的绝对路径');
+  return file;
+}
+
+async function query(args, signal) {
+  const { stdout } = await execute(executable(), args, {
+    windowsHide: true, timeout: 30000, signal, maxBuffer: 4 * 1024 * 1024,
+  });
+  // Some releases print resource notices before the JSON object.
+  return JSON.parse(stdout.slice(stdout.indexOf('{')));
+}
+
+async function profile(signal) {
+  try {
+    const auth = await query(['claude', 'auth', 'status', '--json'], signal);
+    if (auth.loggedIn === true && typeof auth.projectsDirectory === 'string' &&
+        auth.projectsDirectory.startsWith('/')) return auth.projectsDirectory;
+  } catch {
+    signal?.throwIfAborted();
   }
-  signal?.throwIfAborted();
-  const timeout = AbortSignal.timeout(mode === 'send' ? 300000 : 30000);
-  const child = spawn(cage, ['run', 'node', '-e', guestProgram, mode, ...(id ? [id] : [])], {
-    shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
+  return '';
+}
+
+async function guest(mode, id, directory, signal) {
+  if (id != null && (typeof id !== 'string' || !sessionId.test(id))) throw new Error('Claude Cage 会话 ID 无效');
+  try {
+    return await query(['run', 'node', '-e', guestProgram, mode, directory || '-', ...(id ? [id] : [])], signal);
+  } catch {
+    signal?.throwIfAborted();
+    throw new Error('无法读取 Cage 虚拟机中的会话，请检查环境是否已启动。');
+  }
+}
+
+// A project launch can automatically share its cwd. Accept only an existing
+// host folder already registered in Cage AND mounted in the guest.
+export function sharedDirectory(guestPath, roots) {
+  if (!/^\/[a-z]\/[^\\:\0]+$/i.test(guestPath) ||
+      guestPath.slice(3).split('/').some(s => !s || s === '.' || s === '..' || /[. ]$/.test(s))) return;
+  const local = win32.normalize(guestPath[1] + ':' + guestPath.slice(2));
+  if (!roots.some(root => {
+    const rel = win32.relative(root, local);
+    return rel !== '..' && !rel.startsWith('..\\') && !win32.isAbsolute(rel);
+  })) return;
+  try {
+    if (realpathSync.native(local).toLowerCase() === local.toLowerCase() && statSync(local).isDirectory()) return local;
+  } catch { /* The project may have been unmounted. */ }
+}
+
+async function approvedRoots(signal) {
+  const response = await query(['agent', 'request', 'GET', '/api/mobile/cli/projects'], signal);
+  const { http_status, body } = response.data || {};
+  if (http_status !== 200 || !body?.ready || !Array.isArray(body.projects)) throw new Error('Cage 共享项目尚未就绪。');
+  return body.projects.flatMap(p => [p.path, ...(p.folders || [])]).filter(dir =>
+    typeof dir === 'string' && /^[a-z]:[\\/].+/i.test(dir));
+}
+
+export async function inventory(signal) {
+  const directory = await profile(signal);
+  needsLogin = !directory;
+  const { summaries, directories } = await guest('list', null, directory, signal);
+  const roots = await approvedRoots(signal);
+  const hosts = new Map();
+  for (const dir of directories) {
+    const host = sharedDirectory(dir, roots);
+    if (host) hosts.set(dir, host);
+  }
+  const sessions = summaries.filter(row => sessionId.test(row.id)).sort((a, b) => b.updatedAt - a.updatedAt);
+  for (const row of sessions) {
+    if (!row.readOnly && !hosts.has(row.cwd)) {
+      row.readOnly = true;
+      row.note = '原项目不在 Cage 当前共享的目录中。';
+    }
+  }
+  const preferred = sessions.find(row => !row.readOnly)?.cwd || hosts.keys().next().value;
+  const projects = Array.from(hosts.keys(), cwd => ({ cwd, default: cwd === preferred }));
+  return { sessions, projects, hosts, loggedIn: Boolean(directory) };
+}
+
+export async function read(id) {
+  if (!id) throw new Error('请选择 Claude Cage 会话');
+  const { messages } = await guest('read', id, await profile());
+  if (!Array.isArray(messages)) throw new Error('Claude Cage 会话不可用');
+  return messages;
+}
+
+export function resolveTurn({ sessions, hosts, loggedIn }, id, cwd) {
+  if (!loggedIn) throw new Error(loginHint);
+  if (id != null) {
+    const row = sessions.find(item => item.id === id);
+    if (!row || !sessionId.test(id)) throw new Error('请刷新后重新选择可用的会话。');
+    if (row.readOnly || id.startsWith('local_')) throw new Error(row.note || '该记录仅可查看。');
+    cwd = row.cwd;
+  }
+  const host = hosts.get(cwd);
+  if (!host) throw new Error('Cage 项目未挂载，请刷新并重新选择项目。');
+  const expected = id ?? randomUUID();
+  return { expected, host, options: [id ? '--resume' : '--session-id', expected] };
+}
+
+export async function send(id, text, onDelta, signal, _model, cwd) {
+  if (typeof text !== 'string' || !text.trim()) throw new Error('请输入消息');
+  const { expected, host, options } = resolveTurn(await inventory(signal), id, cwd);
+  const args = [
+    'claude', '--print', '--safe-mode', '--disable-slash-commands', '--strict-mcp-config',
+    '--tools', '', '--permission-mode', 'dontAsk', '--permission-prompts', 'none',
+    '--no-chrome', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
+    ...options,
+  ];
+  const timeout = AbortSignal.timeout(300000);
+  const child = spawn(executable(), args, {
+    cwd: host, shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   });
   const closed = once(child, 'close').catch(() => [1]);
-  let authRequired = false;
+  let errorOutput = '';
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', chunk => { errorOutput = (errorOutput + chunk).slice(-3000); });
   child.stdin.on('error', () => child.kill());
-  child.stdin.end(input);
+  child.stdin.end(text);
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+  let streamed = '';
+  let result;
   try {
     for await (const line of lines) {
       if (!line.startsWith('{')) continue;
       let event;
       try { event = JSON.parse(line); } catch { continue; }
-      if (event.unavailableProject) throw new Error('Cage 项目未挂载或不可用，请在 Cage 中打开项目后刷新');
-      if (typeof event.relayAuthRequired === 'boolean') needsLogin = authRequired = event.relayAuthRequired;
-      else onEvent(event);
+      if (event.parent_tool_use_id || event.session_id !== expected) continue;
+      if (event.type === 'result') result = event;
+      const delta = event.event?.delta;
+      if (event.type === 'stream_event' && delta?.type === 'text_delta' && typeof delta.text === 'string') {
+        streamed += delta.text;
+        onDelta(delta.text);
+      }
     }
     const [code] = await closed;
     signal?.throwIfAborted();
     if (timeout.aborted) throw new Error('Claude Cage 响应超时');
-    if (mode === 'send' && authRequired) throw new Error(loginHint);
-    if (code !== 0) throw new Error('Claude Cage 请求失败，请检查环境、登录状态和会话目录');
+    if (code !== 0 || !result || result.is_error) {
+      if (/需要.*登录|cage login|not logged in|oauth|authentication_error/i.test(errorOutput + (result?.result || ''))) {
+        throw new Error(loginHint);
+      }
+      throw new Error('Cage 未完成回复，请检查账号、额度和会话状态。');
+    }
+    const answer = result.result || streamed;
+    if (typeof answer !== 'string' || !answer) throw new Error('Claude Cage 没有返回正文');
+    if (!streamed) onDelta(answer);
+    return { id: expected, text: answer };
   } finally {
     lines.close();
     if (child.exitCode === null && !child.killed) child.kill();
   }
-}
-
-export async function list() {
-  let summaries;
-  await invoke('list', null, '', event => { summaries = event.summaries; });
-  if (!Array.isArray(summaries)) throw new Error('Claude Cage 会话列表不可用');
-  return summaries.filter(item => sessionId.test(item.id)).sort((a, b) => b.updatedAt - a.updatedAt);
-}
-
-export async function projects() {
-  let directories;
-  await invoke('projects', null, '', event => { directories = event.projects; });
-  if (!Array.isArray(directories)) throw new Error('Claude Cage 项目列表不可用');
-  return directories;
-}
-
-export async function read(id) {
-  if (!id) throw new Error('请选择 Claude Cage 会话');
-  let messages;
-  await invoke('read', id, '', event => { messages = event.messages; });
-  if (!Array.isArray(messages)) throw new Error('Claude Cage 会话不可用');
-  return messages;
-}
-
-export async function send(id, text, onDelta, signal, _model, cwd) {
-  if (typeof id === 'string' && /^local_/i.test(id)) throw new Error('请在 Claude Desktop 中继续这条会话');
-  if (typeof text !== 'string' || !text.trim()) throw new Error('请输入消息');
-  let streamed = '';
-  let result;
-  await invoke('send', id, JSON.stringify({ text, cwd: id ? undefined : cwd }), event => {
-    if (event.parent_tool_use_id) return;
-    if (event.type === 'result' && !event.is_error) result = event;
-    const delta = event.event?.delta;
-    if (event.type === 'stream_event' && delta?.type === 'text_delta' && typeof delta.text === 'string') {
-      streamed += delta.text;
-      onDelta(delta.text);
-    }
-  }, signal);
-  if (!result || !sessionId.test(result.session_id) || (id && id !== result.session_id)) {
-    throw new Error('Claude Cage 未确认会话，请刷新记录后检查');
-  }
-  const answer = result.result || streamed;
-  if (typeof answer !== 'string' || !answer) throw new Error('Claude Cage 没有返回正文');
-  if (!streamed) onDelta(answer);
-  return { id: result.session_id, text: answer };
 }

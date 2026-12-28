@@ -49,8 +49,8 @@ function windowsProjects(rows) {
   return [...paths].map(localDirectory).filter(Boolean).map(cwd => ({ cwd, default: cwd === workspace }));
 }
 
-export async function catalog(app, client, rows) {
-  const paths = app === 'claude' ? await client.projects() : windowsProjects(rows);
+export function catalog(app, rows, guestProjects) {
+  const paths = app === 'claude' ? guestProjects : windowsProjects(rows);
   const basename = app === 'claude' ? posix.basename : win32.basename;
   const byId = new Map();
   for (const item of paths) {

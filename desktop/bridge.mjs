@@ -29,8 +29,9 @@ function display(value) {
 async function sessions(app) {
   if (listing.has(app)) return listing.get(app);
   const client = apps.get(app);
-  const result = client.list().then(async rows => {
-    const data = await catalog(app, client, rows);
+  const listingData = client.inventory ? client.inventory() : client.list().then(sessions => ({ sessions }));
+  const result = listingData.then(({sessions, projects}) => {
+    const data = catalog(app, sessions, projects);
     allowed.set(app, new Set(data.sessions.map(item => item.id)));
     return data;
   }).finally(()=>listing.delete(app));

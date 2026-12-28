@@ -3,12 +3,12 @@ import assert from 'node:assert/strict';
 import { catalog, selectDirectory } from '../desktop/projects.mjs';
 
 test('guest projects are case-sensitive; a missing mount remains history only', async () => {
-  const client = { projects: async () => [
+  const guestProjects = [
     { cwd: '/f/work/A', default: true }, { cwd: '/f/work/a' }, { cwd: '/d/work/A' },
-  ] };
-  const { projects, sessions } = await catalog('claude', client, [
+  ];
+  const { projects, sessions } = catalog('claude', [
     { cwd: '/f/work/A', readOnly: true, note: 'Desktop' }, { cwd: '/f/unmounted' },
-  ]);
+  ], guestProjects);
   assert.equal(projects.length, 3);
   assert.equal(new Set(projects.map(p => p.id)).size, 3);
   assert.equal(new Set(projects.map(p => p.label)).size, 3);
@@ -24,8 +24,8 @@ test('guest projects are case-sensitive; a missing mount remains history only', 
 test('Windows project IDs are scoped to each client and ignore path case',
   { skip: process.platform !== 'win32' }, async () => {
     const rows = [{ cwd: process.cwd() }, { cwd: process.cwd().toLowerCase() }];
-    const codex = await catalog('codex', {}, rows);
-    const agy = await catalog('antigravity', {}, rows);
+    const codex = catalog('codex', rows);
+    const agy = catalog('antigravity', rows);
     const id = codex.sessions[0].projectId;
     assert.equal(id, codex.sessions[1].projectId);
     assert.equal(selectDirectory('codex', codex.projects, id).toLowerCase(), process.cwd().toLowerCase());
