@@ -7,7 +7,7 @@ const address = '127.0.0.1';
 const localPort = 18444;
 const localHost = address + ':' + localPort;
 const localOrigin = 'http://' + localHost;
-const getPaths = new Set(['/', '/app.js', '/access.js', '/style.css', '/lucide.min.js', '/nacl.min.js', '/lan.js', '/api/status', '/api/list', '/api/read']);
+const getPaths = new Set(['/', '/app.js', '/files.js', '/relay.svg', '/access.js', '/style.css', '/lucide.min.js', '/nacl.min.js', '/lan.js', '/api/status', '/api/list', '/api/read']);
 const postPaths = new Set(['/api/login', '/api/logout', '/api/send', '/api/ticket', '/api/unlock']);
 const responseHeaders = [
   'content-type', 'cache-control', 'content-security-policy', 'x-content-type-options', 'referrer-policy',
@@ -39,7 +39,7 @@ function forward(req, res, target) {
     if (req.headers['content-type']?.split(';', 1)[0] !== 'application/json') {
       return fail(res, 415, '仅支持 JSON 请求');
     }
-    if (Number(req.headers['content-length']) > 200000) return fail(res, 413, '消息太长');
+    if (Number(req.headers['content-length']) > 13 * 1024 * 1024) return fail(res, 413, '消息太长');
     headers.origin = 'https://' + target.hostHeader;
     headers['content-type'] = 'application/json';
   }

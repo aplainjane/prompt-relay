@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { listenLocal } from './loopback.mjs';
 import { accessGuard } from './access.mjs';
+import { prepare, remember, restore } from './attachments.mjs';
 import { catalog, selectDirectory } from './projects.mjs';
 import * as codex from './codex.mjs';
 import * as claude from './claude.mjs';
@@ -19,6 +20,19 @@ const allowed = new Map();
 const busy = new Set();
 const listing = new Map();
 const guard = accessGuard();
+const catalogs = new Map();
+function models(client) {
+  const current = catalogs.get(client);
+  if (current?.until > Date.now()) return current.result;
+  const result = client.models().then(rows => rows.filter(m =>
+    typeof m.id === 'string' && /^[a-zA-Z0-9][\w./:-]{0,99}$/.test(m.id) && m.id !== 'default'
+  )).catch(() => {
+    catalogs.delete(client);
+    return [];
+  });
+  catalogs.set(client, { result, until: Date.now() + 300000 });
+  return result;
+}
 
 function display(value) {
   return String(value || '')
@@ -51,9 +65,10 @@ async function respond(message, delta, signal) {
   if (access === 'full') guard.verify(message);
   else if (access !== 'read' || message.proof != null) throw new Error('权限参数无效。');
   if (action === 'list') {
-    const data = await sessions(app);
+    const [data, choices] = await Promise.all([sessions(app), models(client)]);
     return {
-      sessions: data.sessions.map(row => ({ ...row, title: display(row.title).slice(0,140), note: display(row.note),
+      models: choices,
+      sessions: data.sessions.map(row => ({ ...row, title: display(row.title?.split('[Relay files ')[0]).trim().slice(0,140), note: display(row.note),
         projectLabel: display(row.projectLabel), projectPath: display(row.projectPath) })),
       projects: data.projects.map(p => ({ ...p, label: display(p.label), path: display(p.path) })),
       notice: client.notice?.(),
@@ -67,8 +82,8 @@ async function respond(message, delta, signal) {
   signal.throwIfAborted();
   if (action === 'read') {
     if (!id) throw new Error('请选择会话');
-    const messages = await client.read(id);
-    return {messages:messages.filter(m=>['user','assistant'].includes(m.role)).map(m=>({role:m.role,text:display(m.text)}))};
+    const messages = restore(app,id,await client.read(id));
+    return {messages:messages.filter(m=>['user','assistant'].includes(m.role)).map(m=>({role:m.role,text:display(m.text),files:m.files}))};
   }
   if (typeof text !== 'string' || !text.trim() || text.length > 32000) throw new Error('消息格式或长度有误');
   if ((id != null && projectId != null) || (fork && (app !== 'codex' || !id || fork !== true))) {
@@ -79,7 +94,13 @@ async function respond(message, delta, signal) {
   try {
     const cwd = id == null ? selectDirectory(app, (await sessions(app)).projects, projectId) : undefined;
     signal.throwIfAborted();
-    const answer = await client.send(id,text,delta,signal,model,cwd,fork,access);
+    if (model && model !== 'default' && !(await models(client)).some(m => m.id === model)) {
+      throw new Error('当前客户端未提供这个模型，请刷新列表后重选。');
+    }
+    const prepared = await prepare(text,message.files);
+    signal.throwIfAborted();
+    const answer = await client.send(id,prepared.text,delta,signal,model,cwd,fork,access,prepared.images);
+    try { remember(app,answer.id,prepared); } catch { console.warn('未能缓存附件。'); }
     if (!allowed.has(app)) allowed.set(app,new Set());
     allowed.get(app).add(answer.id);
     return {id:answer.id,text:display(answer.text)};

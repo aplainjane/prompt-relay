@@ -19,6 +19,13 @@ const projectFilter = byId('project-filter');
 const projectChoices = new Map();
 const projectFilters = new Map();
 const drafts = new Map();
+const groupStates = new Map();
+const modelChoices = new Map();
+const fileDrafts = new Map();
+let setupMode;
+let attachments = [];
+let forwardedFiles = [];
+let loadingFiles = false;
 const pageSize = 40;
 const maxLength = 32000;
 let app = 'codex';
@@ -55,7 +62,8 @@ function node(tag, className, label) {
 const icons = new Map();
 const iconBox = node('div');
 iconBox.hidden = true;
-for (const name of ['square-terminal', 'asterisk', 'orbit', 'copy', 'forward', 'eye', 'eye-off']) {
+for (const name of ['square-terminal', 'asterisk', 'orbit', 'copy', 'forward', 'eye', 'eye-off',
+  'folder', 'chevron-right', 'file-text', 'x', 'plus', 'chevrons-down-up', 'chevrons-up-down', 'zoom-in', 'zoom-out']) {
   const el = node('i');
   el.dataset.lucide = name;
   iconBox.append(el);
@@ -141,7 +149,8 @@ function updateControls() {
   byId('send').hidden = Boolean(stream);
   checkSize();
   byId('forward-chat').disabled = Boolean(stream) || reading || !historyRows.length;
-  byId('model').disabled = Boolean(stream);
+  byId('model').disabled = Boolean(stream) || loadingProjects;
+  byId('attach').disabled = Boolean(stream) || loadingFiles || !!activeSession?.readOnly;
   byId('access-read').disabled = Boolean(stream);
   byId('access-full').disabled = Boolean(stream) || loadingProjects || reading;
   project.disabled = id !== null || Boolean(stream) || loadingProjects;
@@ -149,7 +158,7 @@ function updateControls() {
   byId('stop').hidden = !stream;
   byId('refresh').disabled = Boolean(stream);
   input.readOnly = Boolean(stream);
-  for (const el of document.querySelectorAll('.clients button, .entry, #new, #quick-new, .forward')) {
+  for (const el of document.querySelectorAll('.clients button, .entry, .group-new, #new, #quick-new, .forward')) {
     el.disabled = Boolean(stream);
   }
 }
@@ -163,7 +172,7 @@ function resize() {
 function checkSize() {
   const excess = input.value.length - maxLength;
   setMessage('size-warning', excess > 0 ? '消息上限为 32,000 字，请删减 ' + excess + ' 字。' : '');
-  byId('send').disabled = excess > 0 || !input.value.trim() || reading || !online || activeSession?.readOnly ||
+  byId('send').disabled = excess > 0 || (!input.value.trim() && !attachments.length) || loadingFiles || reading || !online || activeSession?.readOnly ||
     (id === null && (loadingProjects || !project.value));
   byId('fork').disabled = byId('send').disabled || Boolean(stream);
 }
@@ -198,6 +207,14 @@ function lock(reason = '') {
   targetRows = [];
   forwarded = '';
   drafts.clear();
+  groupStates.clear();
+  modelChoices.clear();
+  fileDrafts.clear();
+  attachments = [];
+  forwardedFiles = [];
+  byId('preview').close();
+  byId('chat').classList.remove('dragging');
+  renderFiles();
   drawer(false);
   dialog.close();
   for (const key of ['messages', 'sessions', 'targets', 'notice', 'warning', 'title']) byId(key).replaceChildren();
@@ -208,7 +225,7 @@ function lock(reason = '') {
   byId('enter').disabled = false;
   setPasswordVisibility(false);
   setMessage('login-error', reason);
-  byId('password').focus();
+  byId('username').focus();
 }
 
 async function request(path, body, signal) {
@@ -229,6 +246,7 @@ async function request(path, body, signal) {
   if (response.ok && path === 'send') return response;
   const data = await response.json().catch(() => null);
   if (response.status === 401 && authenticated && path !== 'login') lock('登录已过期，请重新登录。');
+  if (response.status === 401 && path === 'login' && data && 'setup' in data) showLogin(data.setup);
   if (response.status === 503) setOnline(false);
   if (!response.ok || !data) throw requestError(data);
   return data;
@@ -240,11 +258,30 @@ function requestError(data) {
   return error;
 }
 
+function showLogin(mode) {
+  if (setupMode === mode) return;
+  setupMode = mode;
+  const setup = !!mode;
+  byId('setup-section').hidden = byId('confirm-section').hidden = !setup;
+  byId('confirm-password').required = byId('setup-key').required = setup;
+  byId('setup-key').value = byId('confirm-password').value = '';
+  byId('login-title').textContent = setup ? '创建工作台账号' : '登录工作台';
+  byId('login-action').textContent = setup ? '创建并登录' : '登录';
+  byId('setup-label').textContent = mode === 'upgrade' ? '原访问密码' : '初始化码';
+  byId('setup-help').textContent = mode === 'upgrade' ? '验证原密码后，设置以后登录使用的用户名和密码。' :
+    '初始化码位于服务器的 private/setup-code.txt。';
+  byId('password-label').textContent = setup ? '新密码' : '密码';
+  byId('password').autocomplete = setup ? 'new-password' : 'current-password';
+  byId('password').minLength = setup ? 8 : 1;
+  byId('password').placeholder = setup ? '至少 8 个字符' : '输入密码';
+}
+
 async function status() {
   const epoch = ++statusEpoch;
   try {
     const info = await request('status', undefined, AbortSignal.timeout?.(10000));
     if (epoch !== statusEpoch) return;
+    showLogin(info.setup ?? null);
     if (Number.isInteger(info.httpsPort) && info.httpsPort > 0 && info.httpsPort <= 65535) httpsPort = info.httpsPort;
     if (!info.authenticated) {
       if (authenticated) lock('登录已过期，请重新登录。');
@@ -283,8 +320,13 @@ byId('login').onsubmit = async event => {
   byId('enter').disabled = true;
   setMessage('login-error', '');
   try {
-    await request('login', { password: byId('password').value });
+    const username = byId('username').value.trim();
+    const password = byId('password').value;
+    if (!username) throw new Error('请输入用户名。');
+    if (setupMode && password !== byId('confirm-password').value) throw new Error('两次输入的密码不一致。');
+    await request('login', { username, password, setupKey: setupMode ? byId('setup-key').value : undefined });
     byId('password').value = '';
+    showLogin(null);
     await status();
   } catch (error) {
     setMessage('login-error', error.message);
@@ -316,7 +358,7 @@ function clientButtons(container, active, choose) {
 
 function setClient(key) {
   app = key;
-  byId('model').hidden = app !== 'antigravity';
+  if (byId('model').dataset.app !== app) renderModels([]);
   byId('access').hidden = app !== 'codex';
   byId('workspace').dataset.app = app;
   const client = clients[app];
@@ -330,6 +372,20 @@ function setClient(key) {
     });
   }
 }
+
+function renderModels(models) {
+  const select = byId('model');
+  select.dataset.app = app;
+  select.replaceChildren(new Option('默认模型', 'default'));
+  for (const model of models) select.add(new Option(model.label, model.id));
+  select.value = modelChoices.get(app) || 'default';
+  if (select.selectedIndex < 0) select.value = 'default';
+  select.title = select.selectedOptions[0].text;
+}
+byId('model').onchange = event => {
+  modelChoices.set(app, event.target.value);
+  event.target.title = event.target.selectedOptions[0].text;
+};
 
 function projectOptions(select, entries, first, selected, fallback = '') {
   select.replaceChildren();
@@ -374,15 +430,73 @@ function renderProjects() {
   showProjectPath();
 }
 
+function updateFoldAll() {
+  const expanded = byId('sessions').querySelector('.group-toggle[aria-expanded=true]');
+  const button = byId('fold-all');
+  button.title = expanded ? '全部折叠' : '全部展开';
+  button.setAttribute('aria-label', button.title);
+  button.replaceChildren(icon(expanded ? 'chevrons-down-up' : 'chevrons-up-down'), '项目');
+}
+byId('fold-all').onclick = () => {
+  const open = !byId('sessions').querySelector('.group-toggle[aria-expanded=true]');
+  for (const el of byId('sessions').querySelectorAll('.group-toggle')) {
+    if ((el.getAttribute('aria-expanded') === 'true') !== open) el.click();
+  }
+};
+
+function directoryGroup(box, row, first, searching) {
+  const key = app + ':' + (row.projectId || 'unknown');
+  const label = row.projectLabel || '目录未知';
+  const heading = node('div', 'group-head');
+  const toggle = node('button', 'group-toggle');
+  toggle.title = row.projectPath || label;
+  const count = node('small');
+  toggle.append(icon('chevron-right'), icon('folder'), node('span', '', label), count);
+  const body = node('div', 'group-rows');
+  function expand(open) {
+    toggle.setAttribute('aria-expanded', String(open));
+    body.hidden = !open;
+  }
+  expand(searching || (groupStates.get(key) ?? (first || activeSession?.projectId === row.projectId)));
+  toggle.onclick = () => {
+    expand(body.hidden);
+    if (!searching) groupStates.set(key, !body.hidden);
+    if (box === byId('sessions')) updateFoldAll();
+  };
+  heading.append(toggle);
+  if (box === byId('sessions') && projects.some(p => p.id === row.projectId)) {
+    const add = node('button', 'group-new');
+    add.title = '在 ' + label + ' 中新建会话';
+    add.setAttribute('aria-label', add.title);
+    add.append(icon('plus'));
+    add.disabled = Boolean(stream);
+    add.onclick = () => {
+      projectChoices.set(app, row.projectId);
+      groupStates.set(key, true);
+      if (projectFilter.value) projectFilters.set(app, row.projectId);
+      selectChat(app);
+      input.focus();
+    };
+    heading.append(add);
+  }
+  box.append(heading, body);
+  return { body, count };
+}
+
 function renderList(target = false) {
   const box = byId(target ? 'targets' : 'sessions');
   const query = byId(target ? 'filter' : 'search').value.trim().toLowerCase();
   const rows = target ? targetRows : sessions;
+  const groups = new Map();
   box.replaceChildren();
   for (const row of rows) {
     if (!target && projectFilter.value && projectFilter.value !== row.projectId) continue;
     const title = row.title || '未命名会话';
-    if (!title.toLowerCase().includes(query)) continue;
+    if (![title, row.projectLabel, row.projectPath].some(v => v?.toLowerCase().includes(query))) continue;
+    if (!groups.has(row.projectId)) {
+      groups.set(row.projectId, directoryGroup(box, row, groups.size === 0, !!query || target));
+    }
+    const group = groups.get(row.projectId);
     const button = node('button', 'entry');
     button.setAttribute('aria-current', String(!target && row.id === id));
     button.append(node('span', '', title));
@@ -395,8 +509,10 @@ function renderList(target = false) {
     }
     button.disabled = Boolean(stream);
     button.onclick = () => target ? forwardTo(row) : selectChat(app, row);
-    box.append(button);
+    group.body.append(button);
+    group.count.textContent = group.body.childElementCount;
   }
+  if (!target) updateFoldAll();
   if (!box.childElementCount) box.append(node('div', 'hint', query ? '没有匹配的会话' : '暂无历史会话'));
 }
 
@@ -410,12 +526,13 @@ async function loadSessions() {
     const data = await request('list?app=' + app);
     if (epoch !== listEpoch) return;
     sessions = data.sessions || [];
+    renderModels(data.models || []);
     projects = (data.projects || []).filter(item => item.id);
     setMessage('notice', data.notice || '');
     const current = sessions.find(row => row.id === id);
     if (current?.title) byId('title').textContent = current.title;
     if (current) activeSession = current;
-    if (activeSession?.note) setMessage('warning', activeSession.note);
+    if (activeSession?.note && byId('warning').hidden) setMessage('warning', activeSession.note);
   } catch (error) {
     if (epoch !== listEpoch) return;
     setMessage('notice', error.message);
@@ -449,7 +566,66 @@ async function copy(text) {
   }
 }
 
-function message(role, text) {
+function renderFiles() {
+  const box = byId('attachments');
+  box.hidden = !attachments.length;
+  box.replaceChildren(...attachments.map((file, i) => fileChip(file, () => {
+    attachments.splice(i, 1);
+    renderFiles();
+  })));
+  checkSize();
+}
+
+async function addFiles(files) {
+  if (!files.length || byId('attach').disabled || !authenticated) return;
+  const epoch = readEpoch;
+  loadingFiles = true;
+  byId('file-progress').hidden = false;
+  updateControls();
+  try {
+    if (files.length + attachments.length > 5) throw new Error('每次最多发送 5 个附件。');
+    const added = [];
+    for (const file of files) {
+      added.push(await encodeFile(file));
+      if (epoch !== readEpoch) return;
+      validateFiles([...attachments, ...added]);
+    }
+    attachments.push(...added);
+    renderFiles();
+    byId('attachments').scrollLeft = byId('attachments').scrollWidth;
+    if (matchMedia('(pointer: fine)').matches) input.focus();
+  } catch (error) {
+    if (epoch === readEpoch) toast(error.message);
+  } finally {
+    loadingFiles = false;
+    byId('file-progress').hidden = true;
+    updateControls();
+  }
+}
+byId('attach').onclick = () => byId('files').click();
+byId('files').onchange = event => {
+  addFiles([...event.target.files]);
+  event.target.value = '';
+};
+document.onpaste = event => {
+  if (!event.clipboardData?.files.length || !authenticated || document.querySelector('dialog[open]')) return;
+  event.preventDefault();
+  addFiles([...event.clipboardData.files]);
+};
+byId('chat').ondragover = event => {
+  event.preventDefault();
+  if (event.dataTransfer.types.includes('Files') && !byId('attach').disabled) byId('chat').classList.add('dragging');
+};
+byId('chat').ondragleave = event => {
+  if (!byId('chat').contains(event.relatedTarget)) byId('chat').classList.remove('dragging');
+};
+byId('chat').ondrop = event => {
+  event.preventDefault();
+  byId('chat').classList.remove('dragging');
+  addFiles([...event.dataTransfer.files]);
+};
+
+function message(role, text, files = []) {
   const user = role === 'user';
   const article = node('article', user ? 'user' : 'assistant');
   if (!user) {
@@ -466,8 +642,13 @@ function message(role, text) {
     button.append(icon(name));
     button.title = label;
     button.setAttribute('aria-label', label);
-    button.onclick = () => handler(content.textContent);
+    button.onclick = () => handler(content.textContent, files);
     actions.append(button);
+  }
+  if (files.length) {
+    const list = node('div', 'sent-files');
+    list.append(...files.map(file => fileChip(file)));
+    article.append(list);
   }
   article.append(content, actions);
   return article;
@@ -479,7 +660,7 @@ function olderMessages() {
   const end = firstRow;
   firstRow = Math.max(0, end - pageSize);
   const fragment = document.createDocumentFragment();
-  for (const row of historyRows.slice(firstRow, end)) fragment.append(message(row.role, row.text));
+  for (const row of historyRows.slice(firstRow, end)) fragment.append(message(row.role, row.text, row.files));
   box.prepend(fragment);
   if (end < historyRows.length) chat.scrollTop += chat.scrollHeight - prevHeight;
 }
@@ -491,6 +672,15 @@ function latest() {
   chat.scrollTop = chat.scrollHeight;
   byId('jump').hidden = true;
 }
+function followImages(box) {
+  const epoch = readEpoch;
+  const images = [...box.querySelectorAll('img')].filter(img => !img.complete);
+  if (!images.length) return;
+  const position = chat.scrollTop;
+  Promise.allSettled(images.map(img => img.decode())).then(() => {
+    if (epoch === readEpoch && chat.scrollTop >= position) latest();
+  });
+}
 chat.onscroll = () => {
   if (chat.scrollTop < 80 && firstRow && !reading) olderMessages();
   byId('jump').hidden = nearBottom();
@@ -500,17 +690,20 @@ function draftKey() {
   return JSON.stringify([app, id]);
 }
 
-async function selectChat(key, row = null, extra = '') {
+async function selectChat(key, row = null, extra = '', files = []) {
   if (stream) return;
   setAccess(false);
   const epoch = ++readEpoch;
   drawer(false);
   if (input.value) drafts.set(draftKey(), input.value);
   else drafts.delete(draftKey());
+  if (attachments.length) fileDrafts.set(draftKey(), attachments);
+  else fileDrafts.delete(draftKey());
   const changed = app !== key;
   setClient(key);
   id = row?.id ?? null;
   activeSession = row;
+  if (row) groupStates.set(app + ':' + (row.projectId || 'unknown'), true);
   if (changed) {
     byId('search').value = '';
     setMessage('notice', '');
@@ -525,6 +718,8 @@ async function selectChat(key, row = null, extra = '') {
   setMessage('warning', row?.note || '');
   byId('jump').hidden = true;
   input.value = [drafts.get(draftKey()), extra].filter(Boolean).join('\n\n');
+  attachments = [...(fileDrafts.get(draftKey()) || []), ...files];
+  renderFiles();
   reading = id !== null;
   historyRows = [];
   firstRow = 0;
@@ -546,6 +741,7 @@ async function selectChat(key, row = null, extra = '') {
       activeSession?.readOnly ? '没有可读取的本地消息' : '这段会话还没有消息'));
     reading = false;
     latest();
+    followImages(byId('messages'));
   } catch (error) {
     if (epoch !== readEpoch) return;
     byId('messages').replaceChildren(node('div', 'hint', '读取失败，请刷新会话'));
@@ -557,6 +753,7 @@ async function selectChat(key, row = null, extra = '') {
 
 function transcript(limit) {
   const parts = [];
+  const files = [];
   let remaining = limit;
   // Keep the most recent complete turns, including history outside the rendered page.
   for (let i = historyRows.length - 1; i >= 0; i--) {
@@ -568,19 +765,21 @@ function transcript(limit) {
         const marker = prefix + '…';
         const start = row.text.length - (remaining - marker.length);
         const tail = row.text.slice(start).replace(/^[\uDC00-\uDFFF]/, '');
-        return { text: marker + tail, range: '已截断，仅保留最后一条消息的末尾 ' + tail.length + ' 字。' };
+        return { text: marker + tail, files: row.files || [], range: '已截断，仅保留最后一条消息的末尾 ' + tail.length + ' 字。' };
       }
       break;
     }
     parts.push(prefix + row.text);
+    if (row.files) files.unshift(...row.files);
     remaining -= cost;
   }
   const range = parts.length < historyRows.length
     ? '已截断，' + historyRows.length + ' 条消息中仅保留最近 ' + parts.length + ' 条。' : '';
-  return { text: parts.reverse().join('\n\n'), range };
+  return { text: parts.reverse().join('\n\n'), range, files };
 }
 
-function transfer(text) {
+function transfer(text, files = []) {
+  forwardedFiles = files;
   forwarded = text;
   const wholeChat = text === null;
   byId('transfer-title').textContent = wholeChat ? '转发当前会话到' : '转发到';
@@ -606,24 +805,28 @@ async function chooseDestination(key) {
 }
 
 function forwardTo(row) {
+  const key = JSON.stringify([destination, row?.id ?? null]);
+  let payload = { text: forwarded, files: forwardedFiles };
   if (forwarded === null) {
-    const key = JSON.stringify([destination, row?.id ?? null]);
     const draft = key === draftKey() ? input.value : drafts.get(key);
     const limit = maxLength - (draft ? draft.length + 2 : 0);
     if (limit < 32) {
       setMessage('transfer-range', '目标会话的草稿太长，请先整理草稿或选择其他会话。');
       return;
     }
-    const { text, range } = transcript(limit);
-    dialog.close();
-    selectChat(destination, row, text);
-    if (range) setMessage('warning', range);
-    forwarded = '';
-    return;
+    payload = transcript(limit);
+  }
+  const existing = key === draftKey() ? attachments : fileDrafts.get(key) || [];
+  try {
+    validateFiles([...existing, ...payload.files]);
+  } catch (error) {
+    return setMessage('transfer-range', error.message);
   }
   dialog.close();
-  selectChat(destination, row, forwarded);
+  selectChat(destination, row, payload.text, payload.files);
+  if (payload.range) setMessage('warning', payload.range);
   forwarded = '';
+  forwardedFiles = [];
 }
 
 async function readStream(response, onDelta) {
@@ -647,7 +850,9 @@ async function readStream(response, onDelta) {
 }
 
 async function sendMessage(fork) {
-  const text = input.value;
+  const original = input.value;
+  const text = original.trim() ? original : '请阅读并分析附件。';
+  const files = attachments;
   if (stream || byId('send').disabled) return;
   if (fork && (byId('fork').hidden || app !== 'codex' || !id)) return;
   byId('fork').hidden = true;
@@ -660,20 +865,23 @@ async function sendMessage(fork) {
   const actions = reply.querySelector('.actions');
   actions.hidden = true;
   reply.classList.add('streaming');
-  const outgoing = message('user', text);
+  const outgoing = message('user', text, files);
   box.append(outgoing, reply);
   byId('empty').hidden = true;
   setMessage('warning', '');
   drafts.delete(draftKey());
+  fileDrafts.delete(draftKey());
+  attachments = [];
+  renderFiles();
   input.value = '';
   resize();
   updateControls();
   latest();
+  followImages(outgoing);
   try {
-    const payload = { app, id, text };
+    const payload = { app, id, text, files, model: byId('model').value };
     if (fork) payload.fork = true;
     if (id === null) payload.projectId = project.value;
-    if (app === 'antigravity') payload.model = byId('model').value;
     if (fullAccess) {
       if (app !== 'codex' || !secureAccess || !relayAccess.enabled()) {
         setAccess(false);
@@ -695,16 +903,17 @@ async function sendMessage(fork) {
     if (!id) {
       byId('title').textContent = text.trim().slice(0, 56);
       activeSession = { id: final.id, projectId: payload.projectId, projectLabel: project.selectedOptions[0].text };
-    } else if (fork && final.id && final.id !== id) {
+    } else if (final.id && final.id !== id) {
       const title = '分支 · ' + byId('title').textContent;
       byId('title').textContent = title;
       activeSession = { ...activeSession, id: final.id, title };
       toast('已切换到新分支');
     }
     id = final.id || id;
+    if (activeSession?.projectId) groupStates.set(app + ':' + activeSession.projectId, true);
     renderProjects();
     content.textContent = final.text;
-    historyRows.push({ role: 'user', text }, { role: 'assistant', text: final.text });
+    historyRows.push({ role: 'user', text, files }, { role: 'assistant', text: final.text });
     if (follow) latest();
   } catch (error) {
     if (controller !== stream) return;
@@ -716,7 +925,9 @@ async function sendMessage(fork) {
       if (id === null) byId('empty').hidden = false;
     }
     byId('fork').hidden = !conflict;
-    if (!controller.signal.aborted) input.value = text;
+    input.value = original;
+    attachments = files;
+    renderFiles();
     setMessage('warning', controller.signal.aborted ? '已停止接收回复' : error.message);
   } finally {
     if (stream === controller) {
@@ -753,6 +964,7 @@ project.onchange = () => {
 };
 projectFilter.onchange = () => {
   projectFilters.set(app, projectFilter.value);
+  if (projectFilter.value) groupStates.set(app + ':' + projectFilter.value, true);
   projectChoices.set(app, projectFilter.value);
   renderProjects();
   renderList();

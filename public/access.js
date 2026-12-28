@@ -31,9 +31,9 @@ const relayAccess = (() => {
     key = candidate;
   }
 
-  async function sign({ app, access, id, projectId, fork, text }) {
+  async function sign({ app, access, id, projectId, fork, text, model = 'default', files = [] }) {
     const current = key;
-    const result = await proof(current, ['send', app, access, id ?? null, projectId || null, fork === true, text]);
+    const result = await proof(current, ['send', app, access, id ?? null, projectId || null, fork === true, text, model, files]);
     if (current !== key) throw new Error('授权已取消，消息未发送。');
     return result;
   }

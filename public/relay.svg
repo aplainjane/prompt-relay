@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="120" height="120" role="img" aria-labelledby="title">
+  <title id="title">Prompt Relay</title>
+  <rect x="2" y="2" width="116" height="116" rx="30" fill="#182e30" stroke="#41605c" stroke-width="2"/>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="10">
+    <path d="M24 59v-1a15 15 0 0 1 15-15h42m-15-15 15 15-15 15" stroke="#75edc0"/>
+    <path d="M96 61v1a15 15 0 0 1-15 15H39m15-15L39 77l15 15" stroke="#fbfffd"/>
+  </g>
+  <circle cx="24" cy="77" r="5" fill="#ff9469"/>
+  <circle cx="96" cy="43" r="5" fill="#a3b1ff"/>
+</svg>

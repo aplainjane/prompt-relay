@@ -100,6 +100,14 @@ function visibleText(text) {
     .replace(/^# AGENTS\.md instructions[\s\S]*?<\/INSTRUCTIONS>\s*/i, '').trim();
 }
 
+export async function models() {
+  return withServer(async call => {
+    const { data } = await call('model/list', { limit: 100 });
+    return data.filter(m => !m.hidden && !(m.upgrade && /\blegacy\b/i.test(m.description)))
+      .map(m => ({ id: m.model, label: m.displayName || m.model }));
+  });
+}
+
 export async function list() {
   return withServer(async call => {
     const { data } = await call('thread/list', { ...filter, limit: 100, sortKey: 'updated_at' });
@@ -127,11 +135,21 @@ export async function read(id) {
       threadId: id, sortDirection: 'desc', limit: 50, itemsView: 'full',
     });
     const messages = [];
+    let imageBudget = 8 * 1024 * 1024;
     for (const turn of data.reverse()) {
       for (const item of turn.items) {
         if (item.type === 'userMessage') {
           const text = visibleText(item.content.filter(c => c.type === 'text').map(c => c.text).join('\n'));
-          if (text) messages.push({ role: 'user', text });
+          const files = [];
+          // Only inline content belongs to this transcript. Never resolve file paths or remote URLs.
+          for (const part of item.content) {
+            if (part.type !== 'image' || typeof part.url !== 'string' || part.url.length > imageBudget) continue;
+            const match = /^data:image\/(png|jpeg|webp);base64,([a-zA-Z0-9+/]+={0,2})$/.exec(part.url);
+            if (!match) continue;
+            files.push({ name: 'image-' + (files.length + 1) + '.' + match[1], type:'image/' + match[1], data:match[2] });
+            imageBudget -= part.url.length;
+          }
+          if (text || files.length) messages.push({ role: 'user', text, files:files.length ? files : undefined });
         }
         if (item.type === 'agentMessage' && item.phase !== 'commentary' && item.text) {
           messages.push({ role: 'assistant', text: item.text });
@@ -147,7 +165,7 @@ function busyThread() {
     { code: 'CODEX_BUSY' });
 }
 
-export async function send(id, text, onDelta, signal, _model, cwd, fork = false, access = 'read') {
+export async function send(id, text, onDelta, signal, model = 'default', cwd, fork = false, access = 'read', images = []) {
   const full = access === 'full';
   return withServer(async (call, next, workspace) => {
     const policy = { sandbox: full ? 'danger-full-access' : 'read-only', approvalPolicy: 'never' };
@@ -169,7 +187,8 @@ export async function send(id, text, onDelta, signal, _model, cwd, fork = false,
       throw new Error('Codex 未进入所选权限模式，消息未发送。');
     }
     const { turn } = await call('turn/start', {
-      threadId, input: [{ type: 'text', text }], approvalPolicy: 'never',
+      threadId, model: model === 'default' ? undefined : model, approvalPolicy: 'never',
+      input: [{ type: 'text', text }, ...images.map(i => ({ type: 'image', url: 'data:' + i.type + ';base64,' + i.data }))],
       sandboxPolicy,
     });
     let answer = '';
@@ -186,6 +205,10 @@ export async function send(id, text, onDelta, signal, _model, cwd, fork = false,
         answer = params.item.text;
       }
       if (method === 'turn/completed') {
+        if (/retired|model.*(?:not supported|not found|unavailable)/i.test(params.turn.error?.message)) {
+          throw new Error('此 Codex 模型已下线或当前账号不可用，请切换模型后重试。');
+        }
+        if (/quota|usage limit/i.test(params.turn.error?.message)) throw new Error('Codex 模型额度不足，请更换模型或稍后重试。');
         if (params.turn.status !== 'completed' || !answer) throw new Error('Codex 未完成回复');
         // Release our own writer before the next request starts another app-server.
         await call('thread/unsubscribe', { threadId }).catch(() => {});

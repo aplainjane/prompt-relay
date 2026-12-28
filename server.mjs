@@ -2,10 +2,10 @@ import { createServer as httpsServer } from 'node:https';
 import { createServer as httpServer } from 'node:http';
 import { createServer as socketServer } from 'node:net';
 import { createInterface } from 'node:readline';
-import { randomBytes, timingSafeEqual, pbkdf2 } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
+import { accountStore } from './auth.mjs';
 import { challenge, openRequest } from './lan.mjs';
 import { readFileSync, unlinkSync, existsSync, lstatSync } from 'node:fs';
-import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
 process.chdir(fileURLToPath(new URL('.', import.meta.url)));
@@ -20,13 +20,14 @@ const sessionAge = 12 * 3600;
 const sessions = new Map();
 const attempts = new Map();
 const pending = new Map();
-const auth = JSON.parse(readFileSync('private/auth.json','utf8'));
-const derive = promisify(pbkdf2);
+const auth = accountStore('private');
 const allowedApps = new Set(['codex', 'claude', 'antigravity']);
 const assets = new Map([
   ['/', ['index.html', 'text/html']],
   ['/style.css', ['style.css', 'text/css']],
   ['/app.js', ['app.js', 'text/javascript']],
+  ['/files.js', ['files.js', 'text/javascript']],
+  ['/relay.svg', ['relay.svg', 'image/svg+xml']],
   ['/access.js', ['access.js', 'text/javascript']],
   ['/lan.js', ['lan.js', 'text/javascript']],
   ['/nacl.min.js', ['nacl.min.js', 'text/javascript']],
@@ -56,9 +57,12 @@ async function login(ip, body, res) {
   if (history.length >= 6) return fail(res,429,'尝试过于频繁，请稍后再试。');
   history.push(now);
   attempts.set(ip,history);
-  if (typeof body.password !== 'string' || body.password.length > 256) return fail(res,401,'访问口令有误。');
-  const candidate = await derive(body.password,Buffer.from(auth.salt,'hex'),600000,32,'sha256');
-  if (!timingSafeEqual(candidate,Buffer.from(auth.digest,'hex'))) return fail(res,401,'访问口令有误。');
+  if (!await auth.authenticate(body)) {
+    const setup = auth.setup();
+    const error = setup === 'new' ? '请检查初始化码、用户名和新密码。' :
+      setup ? '请检查原访问密码、用户名和新密码。' : '用户名或密码有误。';
+    return json(res,401,{error,setup});
+  }
   attempts.delete(ip);
   const id = randomBytes(32).toString('hex');
   sessions.set(id,{ip,lan:!!res.encode,scope:randomBytes(16).toString('hex'),expires:Date.now()+1000*sessionAge});
@@ -130,6 +134,7 @@ const channel = socketServer(sock => {
 });
 channel.listen(socketPath);
 
+let uploads = 0;
 async function handle(req,res) {
   res.setHeader('Cache-Control','no-store');
   res.setHeader('X-Content-Type-Options','nosniff');
@@ -161,12 +166,25 @@ async function handle(req,res) {
     if (req.headers.origin !== expectedOrigin || req.headers['content-type']?.split(';')[0]!=='application/json') {
       return fail(res,403,'请求来源或类型不符。');
     }
+    const big = lan || (path === '/api/send' && sessions.get(token)?.ip === ip);
+    const limit = big ? 13 * 1024 * 1024 : 300000;
+    if (Number(req.headers['content-length']) > limit) return fail(res,413,'消息太长。');
     const chunks = [];
     let bytes = 0;
-    for await (const chunk of req) {
-      bytes += chunk.length;
-      if (bytes>300000) return fail(res,413,'消息太长。');
-      chunks.push(chunk);
+    let counted = false;
+    try {
+      for await (const chunk of req) {
+        bytes += chunk.length;
+        if (bytes > limit) return fail(res,413,'消息太长。');
+        if (!counted && bytes > 300000) {
+          if (uploads >= 3) return fail(res,429,'请稍后再上传。');
+          counted = true;
+          uploads++;
+        }
+        chunks.push(chunk);
+      }
+    } finally {
+      if (counted) uploads--;
     }
     try { body=JSON.parse(Buffer.concat(chunks).toString('utf8')); }
     catch { return fail(res,400,'请求格式有误。'); }
@@ -185,7 +203,7 @@ async function handle(req,res) {
   const session = sessions.get(token);
   const authenticated = session?.ip === ip && session.lan === lan && session.expires > Date.now();
   if (path === '/api/status' && method==='GET') {
-    return json(res,200,{authenticated, online:authenticated && !!desktop,httpsPort:port});
+    return json(res,200,{authenticated, online:authenticated && !!desktop,httpsPort:port,setup:auth.setup()});
   }
   if (!authenticated) return fail(res,401,'请先登录。');
   if (method==='POST') {
@@ -214,6 +232,14 @@ async function handle(req,res) {
     return fail(res,400,'请发送 1 至 32000 个字符。');
   }
   const projectId = action === 'send' && body.projectId !== '' ? body.projectId : undefined;
+  const model = action === 'send' ? body.model ?? 'default' : 'default';
+  const files = action === 'send' ? body.files ?? [] : [];
+  if (typeof model !== 'string' || !/^[a-zA-Z0-9][\w./:-]{0,99}$/.test(model) ||
+      !Array.isArray(files) || files.length > 5 ||
+      files.some(f => typeof f?.name !== 'string' || f.name.length > 200 || typeof f.data !== 'string') ||
+      files.reduce((size,f) => size + f.data.length, 0) > 8 * 1024 * 1024 + 16) {
+    return fail(res,400,'模型或附件参数有误。');
+  }
   const fork = action === 'send' && body.fork === true;
   if ((projectId != null && (id || typeof projectId !== 'string' || !/^[a-f0-9]{24}$/.test(projectId))) ||
       (fork && (app !== 'codex' || !id)) || (action === 'send' && ('cwd' in body || 'path' in body))) {
@@ -230,7 +256,7 @@ async function handle(req,res) {
     res.flushHeaders();
   }
   notify({key,action,app,id,projectId,fork,access,proof:body.proof,scope:lan?undefined:session.scope,
-    text:body.text,model:body.model==='sonnet'?'sonnet':'default'});
+    text:body.text,model,files});
 }
 const server = httpsServer({
   key:readFileSync('private/key.pem'),cert:readFileSync('private/cert.pem'), minVersion:'TLSv1.2',

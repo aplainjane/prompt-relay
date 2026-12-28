@@ -68,9 +68,21 @@ async function inCage(isCliEntry) {
           if (mode !== 'read') break;
         }
         const message = { role: entry.type, text: text.slice(0, 160000) };
+        if (entry.type === 'user' && Array.isArray(entry.message.content) && !text.includes('[Relay files ')) {
+          const images = [];
+          let remaining = 8 * 1024 * 1024;
+          for (const part of entry.message.content) {
+            const src = part.source;
+            if (part.type !== 'image' || src?.type !== 'base64' || typeof src.data !== 'string' ||
+                src.data.length > remaining || !/^image\/(png|jpeg|webp)$/.test(src.media_type)) continue;
+            images.push({ name:'image-' + (images.length + 1) + '.' + src.media_type.slice(6), type:src.media_type, data:src.data });
+            remaining -= src.data.length;
+          }
+          if (images.length) message.files = images;
+        }
         messages.push(message);
         bytes += Buffer.byteLength(JSON.stringify(message)) + 1;
-        while (messages.length > 500 || bytes > 2000000) {
+        while (messages.length > 500 || bytes > 10000000) {
           bytes -= Buffer.byteLength(JSON.stringify(messages.shift())) + 1;
         }
       }
@@ -225,7 +237,7 @@ function executable() {
 
 async function query(args, signal) {
   const { stdout } = await execute(executable(), args, {
-    windowsHide: true, timeout: 30000, signal, maxBuffer: 4 * 1024 * 1024,
+    windowsHide: true, timeout: 30000, signal, maxBuffer: 12 * 1024 * 1024,
   });
   // Some releases print resource notices before the JSON object.
   return JSON.parse(stdout.slice(stdout.indexOf('{')));
@@ -318,7 +330,11 @@ export function resolveTurn({ sessions, hosts, loggedIn }, id, cwd) {
   return { expected, host, options: [id ? '--resume' : '--session-id', expected] };
 }
 
-export async function send(id, text, onDelta, signal, _model, cwd) {
+export async function models() {
+  return ['Sonnet', 'Opus', 'Haiku', 'Fable'].map(label => ({ id: label.toLowerCase(), label: 'Claude ' + label }));
+}
+
+export async function send(id, text, onDelta, signal, model = 'default', cwd, fork, access, images = []) {
   if (typeof text !== 'string' || !text.trim()) throw new Error('请输入消息');
   const { expected, host, options } = resolveTurn(await inventory(signal), id, cwd);
   const args = [
@@ -327,6 +343,8 @@ export async function send(id, text, onDelta, signal, _model, cwd) {
     '--no-chrome', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
     ...options,
   ];
+  if (model !== 'default') args.push('--model', model);
+  if (images.length) args.push('--input-format', 'stream-json');
   const timeout = AbortSignal.timeout(300000);
   const child = spawn(executable(), args, {
     cwd: host, shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
@@ -337,7 +355,11 @@ export async function send(id, text, onDelta, signal, _model, cwd) {
   child.stderr.setEncoding('utf8');
   child.stderr.on('data', chunk => { errorOutput = (errorOutput + chunk).slice(-3000); });
   child.stdin.on('error', () => child.kill());
-  child.stdin.end(text);
+  if (images.length) {
+    const content = images.map(i => ({ type: 'image', source: { type:'base64', media_type:i.type, data:i.data } }));
+    content.push({ type:'text', text });
+    child.stdin.end(JSON.stringify({ type:'user', message:{ role:'user', content } }) + '\n');
+  } else child.stdin.end(text);
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
   let streamed = '';
   let result;

@@ -4,6 +4,7 @@ server.env
 !.env.example
 private/
 *.exe
+*.exe.*.old
 *.key
 *.pem
 *.cer

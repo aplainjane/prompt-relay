@@ -2,7 +2,8 @@
 set -eu
 umask 077
 cd -- "$(dirname -- "$0")"
-read -r -s -p 'New Relay password: ' first
+printf 'This resets the Relay account. After restart, create the account in your browser using this temporary password.\n'
+read -r -s -p 'Temporary Relay password: ' first
 printf '\n'
 read -r -s -p 'Repeat password: ' second
 printf '\n'

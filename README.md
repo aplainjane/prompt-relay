@@ -1,70 +1,52 @@
-# Relay
+<p align="center">
+  <img src="public/relay.svg" width="84" alt="Prompt Relay">
+</p>
+<h1 align="center">Prompt Relay</h1>
+<p align="center">从手机或另一台电脑，继续工作站上的 AI 对话。</p>
+<p align="center">
+  <a href="#使用示例">使用示例</a> ·
+  <a href="#接入的客户端">接入的客户端</a> ·
+  <a href="docs/deployment.md">部署指南</a> ·
+  <a href="docs/deployment.md#日常使用">启动与维护</a>
+</p>
 
-单用户网页工作台，支持 Codex、Claude Cage 和 Antigravity。可将单条或已加载的多轮消息转为目标会话的草稿，用户确认后才发送。长会话受客户端的历史读取范围和 32,000 字符输入上限约束。
+Prompt Relay 把 **Codex、Claude Cage 和 Antigravity** 放进同一个网页工作台。打开浏览器，按项目找到之前的会话，就能接着问、发截图，或把一段讨论交给另一个模型复核。
 
-## 项目与续聊
+![工作台示例，左侧按项目整理会话，右侧展示图片、文档和模型选择](docs/images/workbench.png)
 
-新会话在输入框上方选择工作目录，侧栏按项目筛选。已有会话沿用原目录，不允许从网页修改；没有本地目录信息的会话显示“目录未知”。选择目录本身不会授予模型文件编辑或命令执行权限。
+## 使用示例
 
-- Windows 端从 `RELAY_WORKSPACE`、其下 `projects` 的一级子目录、Codex 保存的项目及各客户端近期会话中找出可用目录。可在本机 `.env` 中用 `RELAY_PROJECTS` 增补目录，多个绝对路径以分号分隔。修改配置后重启连接器。浏览器只提交项目编号，连接器在发送前重新校验。
-- Codex 优先续聊原会话。其他进程持有写锁时保留草稿，可待原会话释放后重发，或选择“在分支中发送”。分支从已保存的上下文继续，不会写入原会话。
-- Claude Cage 使用 `cage claude`，由虚拟机里的 Claude Code 处理新会话和续聊。工作目录须已在 Cage 注册并挂载。当前仅支持聊天，命令、文件工具和 MCP 保持禁用。
-- 标有 Desktop 的记录来自 Claude Desktop 的 Code 页，不包含普通 Chat。连接器仅在本地 Desktop 账户目录唯一时读取索引。当前授权的 Code 配置中有唯一匹配的当前会话记录、原项目可用且会话已释放时，可用 `--resume` 原地接续。只显示当前段，找不到当前段时仅展示可关联的历史片段。Desktop 窗口不一定同步显示 CLI 追加的消息。
-- 占用中的会话请先从 Desktop 或原终端退出后刷新。连接器会在发送前重新检查会话和目录，不会关闭其他进程或自动创建分支。
-- Antigravity 桌面历史首次发送时会带入最近上下文，生成 CLI 分支。CLI 会话可以原地续聊。
+假设你在电脑上用 Codex 调整移动端页面，走开后才发现手机上的图表显示不全。
 
-## Codex 完全访问
+1. **找到项目**　用手机打开工作台，展开项目目录，选中刚才的会话。输入框上方会显示它使用的工作目录。
+2. **发一张截图**　点击回形针选图或添加文档，检查预览，再告诉 Codex 哪一处显示异常。电脑上也可以粘贴截图或拖入文件。
+3. **换个模型复核**　点消息下方的转发按钮，选择 Claude Cage 或 Antigravity。也可以点右上角的转发按钮，带上最近几轮讨论。
+4. **确认后发送**　内容和附件会先放进目标会话的草稿。你可以删掉无关图片、补充问题、选择模型，再点发送。
 
-网页默认只读。完全访问允许 Codex 以 Windows 连接器进程的系统权限执行命令、联网、读写文件，不局限于工作目录，也不会逐项请求审批。第三方插件、MCP、电脑控制和钩子仍不随此选项启用。仅在自己控制的设备和服务器使用，不要把不可信内容直接作为指令发送。
+## 接入的客户端
 
-1. Windows 首次部署时在项目根目录运行 `node desktop/access.mjs init`，单独的 24 位授权码保存在 `%LOCALAPPDATA%\PromptRelay\access.txt`。不要上传该文件、在聊天中发送授权码或复用网站登录口令。
-2. 手机通过已验证证书的 HTTPS 入口登录。使用私有 CA 时，先通过可信渠道将签发机构的公开证书导入手机并核对来源。不要忽略证书警告。局域网 HTTP 入口不支持完全访问。Windows 的回环入口会校验上游 HTTPS 证书。
-3. 选好项目或会话后点“完全访问”，在授权弹窗内输入授权码。同一会话可以连续发送。切回只读、切换会话或项目、刷新页面或退出登录后需重新授权。
-4. 在 Windows 上运行 `node desktop/access.mjs rotate` 可替换授权码。下一次发送起旧码无效，不会终止已启动的操作。
+| 客户端 | 可以继续哪些对话 | 如何选择模型 |
+| --- | --- | --- |
+| Codex | 本机 Codex 会话，原会话忙时可选择在分支中继续 | 从本机 Codex 返回的模型中选择 |
+| Claude Cage | 虚拟机内的 Claude Code 会话，以及可接续的 Claude Desktop Code 记录 | 使用 Claude Code 模型别名 |
+| Antigravity | 继续 CLI 会话，或带着桌面会话的近期上下文开始 CLI 分支 | 从 Antigravity CLI 返回的模型中选择 |
 
-浏览器只在内存中持有签名密钥。每条完全访问请求都使用 Windows 连接器签发的单次随机数，签名包含消息、会话、项目、权限和分支选择。随机数绑定当前登录，60 秒失效。仍需信任提供网页脚本的服务器。
+工作台分别记住每个客户端在当前页面选择的模型。新建会话时可以指定项目，也可以直接点侧栏目录旁的 **＋**。
 
-## 日常使用
+### 图片和文档
 
-在 Linux 服务器用部署账号执行。服务由用户级 systemd 管理，启动时会读取部署目录中的 `.env` 和 `private/`。
+- **截图与照片**　发送前查看缩略图，点击放大。重新打开会话后，可以带图转发。
+- **文档与代码**　支持 PDF、Word、Excel、PowerPoint、Markdown、代码和文本。工作台显示文件名、类型和大小，文本可直接预览。
+- **多设备**　手机、平板和电脑都通过浏览器访问，模型继续使用工作站上各客户端的登录状态。
 
-```sh
-systemctl --user start prompt-relay.service
-systemctl --user restart prompt-relay.service
-systemctl --user status prompt-relay.service --no-pager
-journalctl --user -u prompt-relay.service -n 50 --no-pager
-```
+## 开始使用
 
-Windows 需保持登录和联网，连接器通过 OpenSSH 主动连接服务器。系统任务名为 `Prompt Relay Desktop` 的部署可以在 PowerShell 中执行以下命令。
+准备一台安装了所需客户端的 Windows 工作站，以及一台自己信任的 Linux 服务器。工作站主动连接服务器，浏览器从服务器打开工作台。
 
-```powershell
-Stop-ScheduledTask -TaskName 'Prompt Relay Desktop'
-Start-ScheduledTask -TaskName 'Prompt Relay Desktop'
-```
+1. 按[部署指南](docs/deployment.md#新部署)启动网页服务和 Windows 连接器。
+2. 在工作站打开 [本机入口](http://127.0.0.1:18444/)，使用一次性初始化码设置账号和密码。旧版用户用原访问密码完成升级。
+3. 在手机或 Mac 上打开[服务器入口](docs/deployment.md#访问)，用同一账号登录，看到“已连接”即可开始。
 
-服务器重启会清除网页登录状态。连接器会自动重连，并尝试启动用户服务。若要完全停机，先停 Windows 任务，再在服务器执行 `systemctl --user stop prompt-relay.service`。
+这是面向个人的自托管工具。建议使用可信 HTTPS 连接，HTTP 入口仅适合可信局域网。Codex 默认只读，启用[完全访问](docs/deployment.md#codex-完全访问)后能在工作站上执行命令和修改文件。
 
-## 访问
-
-- 可信局域网使用 `http://<服务器 IPv4>:18444/`。HTTP 模式用 TweetNaCl box 加密每个 API 请求和响应，登录用一次性随机挑战，令牌只在当前标签页的 sessionStorage 中保存。页面脚本及公钥通过 HTTP 加载，主动攻击者可以替换它们。跨越不受信任的网络时使用已验证证书的 HTTPS。
-- HTTPS 使用 `https://<服务器 IPv4>:18443/`。浏览器需信任签发该证书的机构。
-- Windows 本机可用 `http://127.0.0.1:18444/`。本机代理将请求转到核验证书的 HTTPS 服务。
-- 网页显示离线时检查 Windows 任务、SSH 连接及服务日志。Claude Code 需要单独授权，在运行连接器的 Windows 账号下执行 `cage login`，或在 Cage 账号卡片选择“授权 Code”。通过 `cage claude auth status --json` 检查授权。
-
-## 新部署
-
-服务端使用 Linux、用户级 systemd、OpenSSL、Node.js 22.13+。Windows 使用 Node.js 24 和 OpenSSH，预先配置可无交互连接的 SSH 主机，核对并保存主机密钥。示例目录为服务器的 `~/prompt-relay`。若修改目录，同步修改服务模板和 Windows 的 `RELAY_DIR`。
-
-1. 在 Linux 项目根目录执行 `npm ci --ignore-scripts` 和 `npm run assets`。从 `.env.example` 生成 `.env`，设置 `RELAY_HOST` 为访问时使用的 IPv4 地址，指定两个端口。只需在服务器保留地址和端口。把 `RELAY_HTTP_PORT` 设为 0 可关闭局域网 HTTP 入口。
-2. 在 `private/` 配置 `key.pem` 和 `cert.pem`。证书的 SAN 应包含服务器 IP。设置目录权限 700、密钥权限 600。执行 `bash set-password.sh` 在本地交互设置口令，再重启服务使它生效。
-3. 检查服务模板中的工作目录和 Node 路径，按以下命令注册服务。连接器使用服务器的 `/usr/bin/node`。
-
-```sh
-cp prompt-relay.service.example prompt-relay.service
-systemctl --user enable --now "$PWD/prompt-relay.service"
-```
-
-4. 在 Windows 项目根目录配置独立的 `.env`。设置 `RELAY_SSH` 为 SSH 主机别名，`RELAY_DIR` 为相对登录目录的部署目录，`RELAY_WORKSPACE` 为 Codex 工作区，`CAGE_EXE` 和可选的 `AGY_EXE` 为本机程序路径。默认查找 `desktop/agy.exe`。将 HTTPS 签发机构的公开证书以 PEM 格式放入 `desktop/relay-ca.pem`，用于本机入口。
-5. 用 `node desktop/bridge.mjs` 启动连接器。可通过 Windows 任务计划程序将该命令设为登录时运行。浏览器打开局域网入口，确认登录后状态为“已连接”。
-
-服务器通过私有 Unix 套接字与 SSH 连接器通信。会话列表和正文按需从本机读取。部署账号具有访问中转数据的权限，应使用受信任的服务器。真实主机配置、证书、认证哈希、客户端二进制及会话文件均在源码仓库之外。
+[部署与账号管理](docs/deployment.md) · [附件保存位置](docs/deployment.md#模型和附件) · [会话接续说明](docs/deployment.md#项目与续聊)

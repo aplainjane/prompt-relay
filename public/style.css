@@ -79,7 +79,10 @@ input::placeholder, textarea::placeholder { color: #858b93; }
   border: 1px solid var(--line);
   box-shadow: 0 12px 45px #2037290a;
 }
-#login h1 { margin: 32px 0 20px; font-size: 21px; }
+#login h1 { margin: 24px 0 18px; font-size: 21px; }
+#login .field + label, #confirm-section { display: block; margin-top: 14px; }
+#setup-help { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; margin: 7px 0 14px; }
+#login #lan-note { padding: 12px 0 0; }
 #login label { font-weight: 550; font-size: 13px; }
 #login .field { margin-top: 7px; padding-right: 5px; }
 #login input { height: 44px; }
@@ -119,12 +122,21 @@ input::placeholder, textarea::placeholder { color: #858b93; }
 select { cursor: pointer; color: inherit; min-width: 0; text-overflow: ellipsis; border: 0; background: transparent; font: inherit; }
 select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 select:disabled { cursor: default; opacity: 1; }
-#project-filter { padding: 6px 0; max-width: 70%; color: var(--ink); }
+#project-filter { padding: 6px 0; max-width: 65%; color: var(--ink); }
+#fold-all { padding: 6px 0; gap: 5px; }
+#fold-all svg, .group-head svg { width: 16px; height: 16px; }
+.group-head { display: flex; align-items: center; gap: 2px; margin-top: 4px; }
+.group-toggle { flex: 1; min-width: 0; justify-content: start; padding: 9px 5px; gap: 6px; }
+.group-toggle span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: var(--ink); }
+.group-toggle small { margin-left: auto; font-size: 11px; }
+.group-toggle[aria-expanded=true] svg:first-child { transform: rotate(90deg); }
+.group-toggle[aria-expanded=true] svg:nth-child(2) { color: var(--accent); }
+.group-rows { margin: 0 2px 6px 13px; border-left: 1px solid #d9dedf; padding-left: 8px; font-size: 13px; }
 #sessions, #targets { overflow-y: auto; min-height: 72px; flex: 1; scrollbar-width: thin; }
 .entry { width: 100%; padding: 9px; justify-content: start; color: #333a41; }
 .entry span, header h1 { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: left; }
 .entry small { color: var(--muted); font-size: 11px; margin-left: auto; flex-shrink: 0; }
-.entry[aria-current=true] { font-weight: 550; background: #e5e8ea; }
+.entry[aria-current=true] { font-weight: 550; color: var(--accent); background: var(--soft); }
 .side-foot { border-top: 1px solid var(--line); padding: 10px 4px calc(10px + env(safe-area-inset-bottom)); }
 #connection { font-size: 13px; color: var(--muted); display: flex; gap: 8px; align-items: center; }
 #connection::before { content: ""; width: 7px; height: 7px; border-radius: 100%; background: #dc7735; }
@@ -177,19 +189,58 @@ article { margin: 25px 0; overflow-wrap: anywhere; }
 #access-error { margin-top: 10px; color: #a13718; overflow-wrap: anywhere; }
 #access-https { display: inline-flex; align-items: center; gap: 6px; color: var(--accent); }
 #jump { position: absolute; bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%); background: white; border: 1px solid var(--line); border-radius: 50%; box-shadow: 0 3px 10px #0001; }
+#attachments, .sent-files { display: flex; gap: 9px; max-width: 100%; }
+#attachments { grid-column: 1 / -1; overflow-x: auto; padding: 6px 5px 3px; scrollbar-width: thin; }
+#file-progress { grid-column: 1 / -1; color: var(--muted); font-size: 13px; }
+.sent-files { flex-wrap: wrap; justify-content: flex-end; margin-bottom: 8px; }
+.file-chip { position: relative; flex: none; max-width: 100%; align-self: center; }
+.file-open { text-align: left; gap: 10px; background: white; border: 1px solid var(--line); border-radius: 12px; padding: 9px 24px 9px 10px; }
+.file-open:hover { border-color: var(--accent); }
+.file-kind { display: grid; place-items: center; width: 36px; height: 40px; border-radius: 8px; color: var(--accent); background: var(--soft); }
+.file-kind svg { width: 21px; height: 21px; }
+.file-kind[data-kind=PDF], .file-kind[data-kind=PPTX] { color: #bd4028; background: #ffede9; }
+.file-kind[data-kind=DOCX] { color: #2954ab; background: #e9eeff; }
+.file-meta { display: grid; min-width: 0; }
+.file-meta strong { color: var(--ink); font-size: 13px; font-weight: 600; max-width: min(42vw, 200px); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.file-meta small, #preview small { color: var(--muted); font-size: 12px; }
+.file-chip.photo .file-open { padding: 0; overflow: hidden; vertical-align: middle; cursor: zoom-in; }
+.photo img { width: auto; height: 66px; min-width: 60px; max-width: 124px; object-fit: contain; background: var(--wash); }
+.sent-files img { width: auto; height: auto; max-width: min(66vw, 264px); max-height: 170px; }
+.sent-files .photo:only-child img { max-width: min(70vw, 380px); max-height: 255px; }
+.file-remove { position: absolute; right: -4px; top: -4px; padding: 4px; border: 1px solid white; border-radius: 50%; background: #353d43; color: white; }
+.file-remove:hover:not(:disabled) { background: #14191d; color: white; }
+.file-remove svg { width: 13px; height: 13px; }
+#preview { width: min(92vw, 960px); padding: 0; border-radius: 14px; }
+#preview::backdrop { background: #0b111cc9; }
+.preview-head { display: flex; align-items: center; padding: 10px 13px 10px 18px; gap: 4px; border-bottom: 1px solid var(--line); }
+.preview-head div { flex: 1; min-width: 0; }
+#preview-title { font-size: 15px; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+#download { padding: 10px; display: flex; color: var(--muted); }
+#preview-content { background: var(--wash); max-height: 74dvh; overflow: auto; }
+#preview-content img { display: block; margin: auto; max-width: 100%; max-height: 74dvh; cursor: zoom-in; }
+#preview-content img.actual { max-width: none; max-height: none; cursor: zoom-out; }
+#preview-content pre { padding: 20px; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.file-summary { display: grid; justify-items: center; gap: 10px; padding: 44px 20px; overflow-wrap: anywhere; }
+.file-summary svg { width: 48px; height: 48px; color: var(--accent); }
+.file-summary button { padding: 9px 18px; }
+#chat.dragging { position: relative; }
+#chat.dragging::after { position: absolute; inset: 12px; display: grid; place-items: center; content: "松开以添加图片或文件"; font-size: 18px; color: var(--accent); background: #fffffff2; border: 2px dashed var(--accent); border-radius: 18px; pointer-events: none; }
 #compose {
-  display: flex;
-  align-items: flex-end;
-  gap: 12px;
-  padding: 12px 13px 12px 17px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 8px;
+  padding: 10px;
   background: white;
   border-radius: 16px;
   border: 1px solid #d8dcde;
   box-shadow: 0 3px 12px #14242a0a;
 }
 textarea { font-size: 15px; resize: none; line-height: 24px; min-height: 36px; padding: 6px 0; max-height: min(28dvh,240px); }
-#compose button { background: var(--accent); border-radius: 50%; width: 36px; min-height: 36px; }
-#compose button:hover { filter: brightness(.9); }
+#compose > button { background: var(--accent); border-radius: 50%; width: 36px; min-height: 36px; }
+#compose > button:hover { filter: brightness(.9); }
+#compose #attach { color: var(--muted); background: var(--wash); }
+#compose #attach:hover { color: var(--accent); background: var(--soft); }
 #stop svg { fill: currentColor; width: 14px; }
 dialog { width: min(436px,94%); color: inherit; border: 0; padding: 0 18px 18px; border-radius: 8px; }
 dialog::backdrop, #shade { background: #11192066; }
@@ -213,6 +264,15 @@ dialog .side-head { padding: 12px 0; }
   #bottom { padding: 6px 12px calc(12px + env(safe-area-inset-bottom)); }
   #login { padding: 30px 22px; }
   #access button { min-height: 36px; }
+  .chat-options { flex-wrap: wrap; }
+  .project-label { flex: 1; }
+  [data-app=codex] .project-label { flex: 1 0 100%; }
+  #access { margin-left: 0; }
+  #model { max-width: 52%; padding: 7px; }
+  [data-app=codex] #model { max-width: calc(100% - 148px); }
+  #project-path { max-height: 20px; margin-top: 0; }
+  #compose { gap: 8px; padding: 8px; }
+  .group-new { padding: 11px; }
   input, textarea { font-size: 16px; }
   .clients button { font-size: 12px; gap: 4px; padding: 8px 6px; }
   .clients { gap: 1px; }

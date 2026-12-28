@@ -36,6 +36,7 @@ test('a valid signature is single-use and the browser forgets locked keys', asyn
   guard.verify(msg);
   assert.throws(() => guard.verify(msg), denied);
   guard.verify(await sign({ ...payload, id: 'original', fork: true, projectId: undefined }));
+  guard.verify(await sign({ ...payload, files: [{ name:'a', data:'YQ==' }], model:'example' }));
   api.lock();
   assert.equal(api.enabled(), false);
   await assert.rejects(sign());
@@ -45,6 +46,7 @@ test('signatures are bound to the login, operation, client, project, thread and 
   const { api, guard, sign, code } = setup();
   await api.unlock(code);
   for (const change of [{ text: 'other' }, { id: 'other' }, { scope: 'other' }, { app: 'claude' },
+    { model:'other' }, { files:[{ name:'a', data:'YQ==' }] },
     { projectId: 'other' }, { fork: true }, { action: 'unlock' }, { access: 'read' }, { proof: null }]) {
     const msg = await sign();
     assert.throws(() => guard.verify({ ...msg, ...change }), denied);

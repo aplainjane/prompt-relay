@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmdirSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { catalog, selectDirectory } from '../desktop/projects.mjs';
 
 test('guest projects are case-sensitive; a missing mount remains history only', async () => {
@@ -22,12 +25,15 @@ test('guest projects are case-sensitive; a missing mount remains history only', 
 });
 
 test('Windows project IDs are scoped to each client and ignore path case',
-  { skip: process.platform !== 'win32' }, async () => {
-    const rows = [{ cwd: process.cwd() }, { cwd: process.cwd().toLowerCase() }];
+  { skip: process.platform !== 'win32' }, t => {
+    // A checkout under AppData is intentionally not an eligible project.
+    const cwd = mkdtempSync(join(homedir(), 'RelayTest-'));
+    t.after(() => rmdirSync(cwd));
+    const rows = [{ cwd }, { cwd: cwd.toLowerCase() }];
     const codex = catalog('codex', rows);
     const agy = catalog('antigravity', rows);
     const id = codex.sessions[0].projectId;
     assert.equal(id, codex.sessions[1].projectId);
-    assert.equal(selectDirectory('codex', codex.projects, id).toLowerCase(), process.cwd().toLowerCase());
+    assert.equal(selectDirectory('codex', codex.projects, id).toLowerCase(), cwd.toLowerCase());
     assert.throws(() => selectDirectory('antigravity', agy.projects, id));
   });

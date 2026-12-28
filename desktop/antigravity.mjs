@@ -1,4 +1,5 @@
-import {spawn} from 'node:child_process';
+import {execFile, spawn} from 'node:child_process';
+import {promisify} from 'node:util';
 import {createReadStream} from 'node:fs';
 import {readdir, stat} from 'node:fs/promises';
 import {createInterface} from 'node:readline';
@@ -107,12 +108,85 @@ export async function read(id) {
   const {kind,key}=identify(id);
   return history(logPath(kind,key));
 }
-export async function send(id,text,onDelta,signal,model='default',cwd) {
+function executable() {
   const binary = process.env.AGY_EXE || bundledBinary;
   if (!isAbsolute(binary)) throw new Error('请将 AGY_EXE 设置为 agy.exe 的绝对路径');
+  return binary;
+}
+
+export async function models() {
+  const {stdout} = await promisify(execFile)(executable(), ['models'], {windowsHide:true,timeout:15000});
+  return stdout.split(/\r?\n/).flatMap(line => {
+    const [id,label] = line.trim().split('\t');
+    return id && label ? [{id,label}] : [];
+  });
+}
+
+// The print interface accepts text. ACP also accepts native image content blocks.
+async function sendImages({cwd,signal,model,session,text,images,onDelta}) {
+  const args = ['--settings',JSON.stringify({permissions}),'acp','--stdio','--sandbox','--include-default-customizations=false'];
+  const child = spawn(executable(),args,{cwd,windowsHide:true,signal});
+  child.stderr.resume();
+  const lines = createInterface({input:child.stdout,crlfDelay:Infinity});
+  child.on('error',()=>lines.close());
+  child.stdin.on('error',()=>child.kill());
+  const iterator = lines[Symbol.asyncIterator]();
+  const timeout = setTimeout(()=>child.kill(),300000);
+  let seq = 0, answer = '';
+  const write = value => child.stdin.write(JSON.stringify({jsonrpc:'2.0',...value}) + '\n');
+  async function call(method,params) {
+    write({id:++seq,method,params});
+    while (true) {
+      const {done,value} = await iterator.next();
+      signal.throwIfAborted();
+      if (done) throw new Error('Antigravity 图片会话已断开。');
+      let event;
+      try { event = JSON.parse(value); } catch { continue; }
+      if (event.method && event.id != null) {
+        if (event.method === 'session/request_permission') write({id:event.id,result:{outcome:{outcome:'cancelled'}}});
+        else write({id:event.id,error:{code:-32601,message:'Unsupported request'}});
+        continue;
+      }
+      const update = event.params?.update;
+      if (method === 'session/prompt' && event.params?.sessionId === params.sessionId &&
+          update?.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text') {
+        answer += update.content.text;
+        if (!answer.trimStart().startsWith('⚠')) onDelta(update.content.text);
+      }
+      if (event.id !== seq) continue;
+      if (event.error) throw new Error('Antigravity 图片请求失败，请检查模型和会话状态。');
+      return event.result;
+    }
+  }
+  try {
+    await call('initialize',{protocolVersion:1,clientCapabilities:{}});
+    const options = {cwd,mcpServers:[]};
+    let sessionId;
+    if (session?.kind === 'cli') {
+      sessionId = session.key;
+      await call('session/load',{...options,sessionId});
+    } else {
+      ({sessionId} = await call('session/new',options));
+    }
+    if (!uuid.test(sessionId)) throw new Error('Antigravity 未返回有效会话。');
+    if (model !== 'default') await call('session/set_model',{sessionId,modelId:model});
+    const prompt = [{type:'text',text},...images.map(i=>({type:'image',mimeType:i.type,data:i.data}))];
+    await call('session/prompt',{sessionId,prompt});
+    if (/^⚠.*(?:quota|limit reached|exhausted)/i.test(answer.trim())) throw new Error('当前模型额度已用尽，请切换模型。');
+    if (!answer.trim()) throw new Error('Antigravity 返回了空消息。');
+    return {id:'cli:'+sessionId,text:answer.trim()};
+  } finally {
+    clearTimeout(timeout);
+    lines.close();
+    child.kill();
+  }
+}
+
+export async function send(id,text,onDelta,signal,model='default',cwd,fork,access,images=[]) {
+  const binary = executable();
   const args=['--input-format','stream-json','--output-format','stream-json',
     '--disable-slash-commands','--settings',JSON.stringify({permissions}),'--print-timeout','5m'];
-  if (model==='sonnet') args.push('--model','claude-sonnet-5-5-low');
+  if (model!=='default') args.push('--model',model);
   const session=id ? identify(id) : null;
   if (session && !cwd) cwd=conversationProjects(session.kind).get(session.key)?.cwd;
   cwd ||= process.env.RELAY_WORKSPACE;
@@ -142,6 +216,7 @@ export async function send(id,text,onDelta,signal,model='default',cwd) {
     }
   }
   signal.throwIfAborted();
+  if (images.length) return sendImages({cwd,signal,model,session,text,images,onDelta});
   const cli=spawn(binary,args,{cwd,shell:false,windowsHide:true,signal,stdio:['pipe','pipe','pipe']});
   let failed=false;
   cli.on('error',()=>{ failed=true; });
@@ -161,6 +236,7 @@ export async function send(id,text,onDelta,signal,model='default',cwd) {
     throw new Error('Antigravity 未能完成请求，请检查 CLI 登录或模型状态。');
   }
   const answer=String(result.response||'').trim();
+  if (/^⚠.*(?:quota|limit reached|exhausted)/i.test(answer)) throw new Error('当前模型额度已用尽，请切换模型。');
   if (!answer) throw new Error('Antigravity 返回了空消息。');
   onDelta(answer);
   return {id:'cli:'+result.conversation_id,text:answer};

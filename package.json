@@ -1,14 +1,20 @@
 {
   "name": "prompt-relay",
   "private": true,
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "assets": "node assets.mjs",
     "start": "node server.mjs",
     "desktop": "node desktop/bridge.mjs"
   },
   "dependencies": {
+    "@napi-rs/canvas": "^0.1.97",
     "lucide": "0.468.0",
-    "tweetnacl": "1.0.3"
+    "pdfjs-dist": "^5.4.624",
+    "saxes": "^6.0.0",
+    "tweetnacl": "1.0.3",
+    "yauzl": "^3.4.0"
   }
 }
