@@ -21,6 +21,8 @@ const projectFilters = new Map();
 const drafts = new Map();
 const groupStates = new Map();
 const modelChoices = new Map();
+const effortChoices = new Map();
+let availableModels = [];
 const fileDrafts = new Map();
 let setupMode;
 let attachments = [];
@@ -150,6 +152,7 @@ function updateControls() {
   checkSize();
   byId('forward-chat').disabled = Boolean(stream) || reading || !historyRows.length;
   byId('model').disabled = Boolean(stream) || loadingProjects;
+  byId('effort').disabled = Boolean(stream) || loadingProjects;
   byId('attach').disabled = Boolean(stream) || loadingFiles || !!activeSession?.readOnly;
   byId('access-read').disabled = Boolean(stream);
   byId('access-full').disabled = Boolean(stream) || loadingProjects || reading;
@@ -209,6 +212,7 @@ function lock(reason = '') {
   drafts.clear();
   groupStates.clear();
   modelChoices.clear();
+  effortChoices.clear();
   fileDrafts.clear();
   attachments = [];
   forwardedFiles = [];
@@ -219,7 +223,7 @@ function lock(reason = '') {
   dialog.close();
   for (const key of ['messages', 'sessions', 'targets', 'notice', 'warning', 'title']) byId(key).replaceChildren();
   input.value = byId('password').value = byId('search').value = byId('filter').value = '';
-  byId('model').value = 'default';
+  renderModels([]);
   byId('workspace').hidden = true;
   byId('gate').hidden = false;
   byId('enter').disabled = false;
@@ -374,17 +378,37 @@ function setClient(key) {
 }
 
 function renderModels(models) {
+  availableModels = models;
   const select = byId('model');
   select.dataset.app = app;
   select.replaceChildren(new Option('默认模型', 'default'));
-  for (const model of models) select.add(new Option(model.label, model.id));
+  for (const model of models) if (model.id !== 'default') select.add(new Option(model.label, model.id));
   select.value = modelChoices.get(app) || 'default';
   if (select.selectedIndex < 0) select.value = 'default';
   select.title = select.selectedOptions[0].text;
+  renderEfforts();
 }
+const effortNames = { none:'关闭', minimal:'最低', low:'低', medium:'中', high:'高',
+  xhigh:'超高', max:'最大', ultra:'Ultra', persistent:'持续' };
+function renderEfforts() {
+  const select = byId('effort');
+  const id = byId('model').value;
+  const current = availableModels.find(row => row.id === id);
+  const levels = current?.efforts || [];
+  const preset = levels.find(level => current.variants?.[level] === id);
+  select.replaceChildren(new Option(preset ? '默认 · ' + effortNames[preset] : '默认', 'default'));
+  for (const level of levels) select.add(new Option(effortNames[level] || level, level));
+  select.value = effortChoices.get(app + ':' + id) || 'default';
+  if (select.selectedIndex < 0) select.value = 'default';
+  byId('effort-control').hidden = !levels.length;
+}
+byId('effort').onchange = event => {
+  effortChoices.set(app + ':' + byId('model').value, event.target.value);
+};
 byId('model').onchange = event => {
   modelChoices.set(app, event.target.value);
   event.target.title = event.target.selectedOptions[0].text;
+  renderEfforts();
 };
 
 function projectOptions(select, entries, first, selected, fallback = '') {
@@ -879,7 +903,7 @@ async function sendMessage(fork) {
   latest();
   followImages(outgoing);
   try {
-    const payload = { app, id, text, files, model: byId('model').value };
+    const payload = { app, id, text, files, model: byId('model').value, effort: byId('effort').value };
     if (fork) payload.fork = true;
     if (id === null) payload.projectId = project.value;
     if (fullAccess) {

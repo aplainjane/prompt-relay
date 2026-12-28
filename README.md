@@ -28,10 +28,10 @@ Prompt Relay 把 **Codex、Claude Cage 和 Antigravity** 放进同一个网页�
 | 客户端 | 可以继续哪些对话 | 如何选择模型 |
 | --- | --- | --- |
 | Codex | 本机 Codex 会话，原会话忙时可选择在分支中继续 | 从本机 Codex 返回的模型中选择 |
-| Claude Cage | 虚拟机内的 Claude Code 会话，以及可接续的 Claude Desktop Code 记录 | 使用 Claude Code 模型别名 |
+| Claude Cage | 虚拟机内的 Claude Code 会话，以及可接续的 Claude Desktop Code 记录 | 读取虚拟机内 Claude Code 提供的模型 |
 | Antigravity | 继续 CLI 会话，或带着桌面会话的近期上下文开始 CLI 分支 | 从 Antigravity CLI 返回的模型中选择 |
 
-工作台分别记住每个客户端在当前页面选择的模型。新建会话时可以指定项目，也可以直接点侧栏目录旁的 **＋**。
+在输入框上方选择模型，旁边的 **推理强度** 会随模型更新。工作台在当前页面分别记住每个客户端的模型和各模型的强度。新建会话时可以指定项目，也可以直接点侧栏目录旁的 **＋**。
 
 ### 图片和文档
 
@@ -43,7 +43,7 @@ Prompt Relay 把 **Codex、Claude Cage 和 Antigravity** 放进同一个网页�
 
 准备一台安装了所需客户端的 Windows 工作站，以及一台自己信任的 Linux 服务器。工作站主动连接服务器，浏览器从服务器打开工作台。
 
-1. 按[部署指南](docs/deployment.md#新部署)启动网页服务和 Windows 连接器。
+1. 按[部署指南](docs/deployment.md#新部署)启动网页服务和 Windows 连接器。拥有公网 IPv4 时，可直接[申请受信任的 HTTPS 证书](docs/deployment.md#申请公网-ip-证书)。
 2. 在工作站打开 [本机入口](http://127.0.0.1:18444/)，使用一次性初始化码设置账号和密码。旧版用户用原访问密码完成升级。
 3. 在手机或 Mac 上打开[服务器入口](docs/deployment.md#访问)，用同一账号登录，看到“已连接”即可开始。
 

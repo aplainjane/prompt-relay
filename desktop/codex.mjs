@@ -104,7 +104,8 @@ export async function models() {
   return withServer(async call => {
     const { data } = await call('model/list', { limit: 100 });
     return data.filter(m => !m.hidden && !(m.upgrade && /\blegacy\b/i.test(m.description)))
-      .map(m => ({ id: m.model, label: m.displayName || m.model }));
+      .map(m => ({ id: m.model, label: m.displayName || m.model,
+        efforts: m.supportedReasoningEfforts?.map(e => e.reasoningEffort) }));
   });
 }
 
@@ -165,7 +166,7 @@ function busyThread() {
     { code: 'CODEX_BUSY' });
 }
 
-export async function send(id, text, onDelta, signal, model = 'default', cwd, fork = false, access = 'read', images = []) {
+export async function send(id, text, onDelta, signal, model = 'default', cwd, fork = false, access = 'read', images = [], effort) {
   const full = access === 'full';
   return withServer(async (call, next, workspace) => {
     const policy = { sandbox: full ? 'danger-full-access' : 'read-only', approvalPolicy: 'never' };
@@ -187,7 +188,7 @@ export async function send(id, text, onDelta, signal, model = 'default', cwd, fo
       throw new Error('Codex 未进入所选权限模式，消息未发送。');
     }
     const { turn } = await call('turn/start', {
-      threadId, model: model === 'default' ? undefined : model, approvalPolicy: 'never',
+      threadId, model: model === 'default' ? undefined : model, effort, approvalPolicy: 'never',
       input: [{ type: 'text', text }, ...images.map(i => ({ type: 'image', url: 'data:' + i.type + ';base64,' + i.data }))],
       sandboxPolicy,
     });

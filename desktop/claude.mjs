@@ -331,10 +331,34 @@ export function resolveTurn({ sessions, hosts, loggedIn }, id, cwd) {
 }
 
 export async function models() {
+  // Initialize the CLI's control channel without creating a chat or sending a prompt.
+  const child = spawn(executable(), ['claude','--print','--safe-mode','--disable-slash-commands',
+    '--strict-mcp-config','--tools','','--permission-mode','dontAsk','--no-chrome','--no-session-persistence',
+    '--input-format','stream-json','--output-format','stream-json','--verbose'],
+    { windowsHide:true, timeout:15000, stdio:['pipe','pipe','ignore'] });
+  const lines = createInterface({ input:child.stdout, crlfDelay:Infinity });
+  child.on('error', () => lines.close());
+  child.stdin.on('error', () => child.kill());
+  child.stdin.end(JSON.stringify({ type:'control_request', request_id:'relay-models',
+    request:{ subtype:'initialize' } }) + '\n');
+  try {
+    for await (const line of lines) {
+      let event;
+      try { event = JSON.parse(line); } catch { continue; }
+      const rows = event.response?.response?.models;
+      if (event.type === 'control_response' && Array.isArray(rows) && rows.length) {
+        return rows.map(m => ({ id:m.value, label:m.value === 'default' ? '默认模型' : m.displayName,
+          efforts:m.supportsEffort ? m.supportedEffortLevels : [] }));
+      }
+    }
+  } finally {
+    lines.close();
+    if (child.exitCode === null) child.kill();
+  }
   return ['Sonnet', 'Opus', 'Haiku', 'Fable'].map(label => ({ id: label.toLowerCase(), label: 'Claude ' + label }));
 }
 
-export async function send(id, text, onDelta, signal, model = 'default', cwd, fork, access, images = []) {
+export async function send(id, text, onDelta, signal, model = 'default', cwd, fork, access, images = [], effort) {
   if (typeof text !== 'string' || !text.trim()) throw new Error('请输入消息');
   const { expected, host, options } = resolveTurn(await inventory(signal), id, cwd);
   const args = [
@@ -344,6 +368,7 @@ export async function send(id, text, onDelta, signal, model = 'default', cwd, fo
     ...options,
   ];
   if (model !== 'default') args.push('--model', model);
+  if (effort) args.push('--effort', effort);
   if (images.length) args.push('--input-format', 'stream-json');
   const timeout = AbortSignal.timeout(300000);
   const child = spawn(executable(), args, {

@@ -178,7 +178,12 @@ article { margin: 25px 0; overflow-wrap: anywhere; }
 #project { padding: 7px 0; color: var(--ink); max-width: 100%; }
 #project:disabled { appearance: none; -webkit-text-fill-color: var(--ink); }
 #project-path { font-size: 12px; line-height: 1.5; max-height: 36px; overflow-y: auto; overflow-wrap: anywhere; color: var(--muted); margin: -5px 0 9px; }
-#model { margin-left: auto; flex-shrink: 0; max-width: 48%; padding: 6px 9px; color: var(--accent); background: var(--soft); border-radius: 6px; }
+.model-options, #effort-control { display: flex; align-items: center; gap: 6px; }
+.model-options { margin-left: auto; min-width: 0; max-width: 55%; }
+#effort-control { flex: none; white-space: nowrap; margin-left: 4px; }
+#model, #effort { padding: 7px; color: var(--accent); background: var(--soft); border-radius: 6px; }
+#model { max-width: 100%; }
+#effort { max-width: 96px; }
 #access { margin-left: auto; display: flex; flex: none; background: var(--wash); padding: 2px; border-radius: 8px; }
 #access button { padding: 6px 9px; white-space: nowrap; min-height: 32px; }
 #access-read[aria-pressed=true] { background: var(--soft); color: var(--accent); }
@@ -250,6 +255,12 @@ dialog .side-head { padding: 12px 0; }
 #target-new { color: var(--accent); }
 #toast { position: fixed; pointer-events: none; left: 50%; transform: translateX(-50%); top: 75px; width: max-content; max-width: 90%; padding: 8px 15px; color: white; background: var(--ink); border-radius: 7px; z-index: 5; }
 .mobile, #shade { display: none; }
+@media (max-width: 910px) {
+  .chat-options { flex-wrap: wrap; }
+  .project-label { flex: 1; }
+  .model-options { flex: 1 0 100%; max-width: 100%; justify-content: space-between; }
+  #model, #effort { min-height: 36px; }
+}
 @media (max-width: 760px) {
   .mobile { display: inline-flex; }
   #sidebar { display: none; position: fixed; inset: 0 auto 0 0; width: min(322px,86%); z-index: 4; }
@@ -264,12 +275,7 @@ dialog .side-head { padding: 12px 0; }
   #bottom { padding: 6px 12px calc(12px + env(safe-area-inset-bottom)); }
   #login { padding: 30px 22px; }
   #access button { min-height: 36px; }
-  .chat-options { flex-wrap: wrap; }
-  .project-label { flex: 1; }
-  [data-app=codex] .project-label { flex: 1 0 100%; }
   #access { margin-left: 0; }
-  #model { max-width: 52%; padding: 7px; }
-  [data-app=codex] #model { max-width: calc(100% - 148px); }
   #project-path { max-height: 20px; margin-top: 0; }
   #compose { gap: 8px; padding: 8px; }
   .group-new { padding: 11px; }

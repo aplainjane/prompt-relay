@@ -7,7 +7,7 @@
 服务端使用 Linux、用户级 systemd、OpenSSL、Node.js 22.13+。Windows 使用 Node.js 24 和 OpenSSH，预先配置可无交互连接的 SSH 主机，核对并保存主机密钥。示例目录为服务器的 `~/prompt-relay`。若修改目录，同步修改服务模板和 Windows 的 `RELAY_DIR`。
 
 1. 在 Linux 项目根目录执行 `npm ci --ignore-scripts` 和 `npm run assets`。从 `.env.example` 生成 `.env`，设置 `RELAY_HOST` 为访问时使用的 IPv4 地址，指定两个端口。只需在服务器保留地址和端口。把 `RELAY_HTTP_PORT` 设为 0 可关闭局域网 HTTP 入口。
-2. 在 `private/` 配置 `key.pem` 和 `cert.pem`。证书的 SAN 应包含服务器 IP。设置目录权限 700、密钥权限 600。首次启动会自动在这个目录生成 `setup-code.txt`。
+2. 按下文[申请公网 IP 证书](#申请公网-ip-证书)，或者将已有的私钥和完整证书链分别放到 `private/key.pem` 和 `private/cert.pem`。证书的 SAN 应包含服务器 IP。设置目录权限 700、密钥权限 600。首次启动会自动在这个目录生成 `setup-code.txt`。
 3. 检查服务模板中的工作目录和 Node 路径，按以下命令注册服务。连接器使用服务器的 `/usr/bin/node`。
 
 ```sh
@@ -15,10 +15,60 @@ cp prompt-relay.service.example prompt-relay.service
 systemctl --user enable --now "$PWD/prompt-relay.service"
 ```
 
-4. 在 Windows 项目根目录执行 `npm ci --ignore-scripts`，安装连接器及文档处理依赖。配置独立的 `.env`。设置 `RELAY_SSH` 为 SSH 主机别名，`RELAY_DIR` 为相对登录目录的部署目录，`RELAY_WORKSPACE` 为 Codex 工作区，`CAGE_EXE` 和可选的 `AGY_EXE` 为本机程序路径。默认查找 `desktop/agy.exe`。将 HTTPS 签发机构的公开证书以 PEM 格式放入 `desktop/relay-ca.pem`，用于本机入口。
+4. 在 Windows 项目根目录执行 `npm ci --ignore-scripts`，安装连接器及文档处理依赖。配置独立的 `.env`。设置 `RELAY_SSH` 为 SSH 主机别名，`RELAY_DIR` 为相对登录目录的部署目录，`RELAY_WORKSPACE` 为 Codex 工作区，`CAGE_EXE` 和可选的 `AGY_EXE` 为本机程序路径。默认查找 `desktop/agy.exe`。公开受信任的证书可直接使用。若使用私有 CA，将签发机构的公开证书以 PEM 格式放入 `desktop/relay-ca.pem`。
 5. 用 `node desktop/bridge.mjs` 启动连接器。可通过 Windows 任务计划程序将该命令设为登录时运行。浏览器打开 Windows 本机入口，按下面的步骤创建账号。
 
 服务器通过私有 Unix 套接字与 SSH 连接器通信。会话列表和正文按需从本机读取。部署账号具有访问中转数据的权限，应使用受信任的服务器。真实主机配置、证书、认证哈希、客户端二进制及会话文件均在源码仓库之外。
+
+## 申请公网 IP 证书
+
+如果你的服务器有固定公网 IPv4，可以向 Let’s Encrypt 申请 IP 证书。签发成功后，手机和 Mac 可直接打开 `https://<服务器 IPv4>:18443/`。设备使用系统信任的证书链，无需手动安装私有 CA。
+
+### 准备
+
+- 只为你有权管理的公网 IP 申请。设置 Linux 项目目录的 `.env`，将 `RELAY_HOST` 设为这个 IP。签发前请阅读 [Let’s Encrypt 订户协议](https://letsencrypt.org/repository/)，确认接受协议和公开证书透明度记录。内网地址可使用组织签发的证书。
+- 本项目使用 [TLS-ALPN-01](https://letsencrypt.org/docs/challenge-types/#tls-alpn-01)。验证时，签发机构必须能从公网访问该 IP 的 TCP 443。若有路由器、云安全组或校园网防火墙，需确保验证流量能直达这台服务器。日常网页端口仍可仅向可信网络开放。
+- 443 应处于空闲状态。脚本仅在签发或续期期间临时使用该端口，不占用 80。如果 443 已由反向代理管理，请用代理自身的证书管理功能，或由管理员提供证书。
+- Linux 部署账号需能使用 Docker、Node.js、Bash、OpenSSL、curl、flock 和 ss。请先更新并重启旧版 Relay，使它支持证书热加载。
+
+### 申请和启用
+
+在服务器的项目根目录依次执行。第一步只检查本机环境。第二步用测试签发机构验证公网连通性，测试证书不会启用。测试通过后再申请正式证书。
+
+```bash
+bash https.sh check
+bash https.sh test
+bash https.sh issue
+```
+
+脚本校验固定版本的 acme.sh，并在临时 Docker 容器里运行。默认使用 `python:3.12-bookworm` 提供 Bash、curl 和 OpenSSL。已有兼容的可信镜像时，可以把镜像名或 ID 写入 `private/acme-image`。证书、私钥和 ACME 账号都保存在当前部署的 `private/` 下。请勿将这些文件上传到仓库或复制给其他用户。
+
+正式签发后，脚本检查 IP、有效期、证书链及密钥匹配，并切换 `private/public-tls` 到新证书目录。运行中的用户服务收到 SIGHUP 后加载新证书。首次部署可继续上面的服务注册步骤。服务启动后，执行下列命令检查证书和实际访问结果。
+
+```bash
+openssl x509 -in private/public-tls/cert.pem -noout -issuer -dates -ext subjectAltName
+ip=$(node --env-file=.env -p 'process.env.RELAY_HOST')
+port=$(node --env-file=.env -p 'process.env.RELAY_PORT || 18443')
+curl -fsS "https://$ip:$port/api/status"
+```
+
+### 自动续期
+
+Let’s Encrypt 的 [shortlived 证书](https://letsencrypt.org/docs/profiles/) 有效期约 6 天。正式签发后请启用定时器，每天检查两次，剩余约 3 天时尝试续期。模板使用 `~/prompt-relay`，如部署到其他目录，请按实际位置修改下方 `WorkingDirectory`。
+
+```bash
+mkdir -p ~/.config/systemd/user
+sed "s|^WorkingDirectory=.*|WorkingDirectory=$PWD|" prompt-relay-cert.service.example > ~/.config/systemd/user/prompt-relay-cert.service
+cp prompt-relay-cert.timer.example ~/.config/systemd/user/prompt-relay-cert.timer
+systemctl --user daemon-reload
+systemctl --user enable --now prompt-relay-cert.timer
+systemctl --user list-timers prompt-relay-cert.timer
+journalctl --user -u prompt-relay-cert.service -n 30 --no-pager
+```
+
+若希望服务器重启或账号退出后定时任务仍能运行，请确认 `loginctl show-user "$USER" -p Linger` 返回 `Linger=yes`。管理员可用 `sudo loginctl enable-linger "$USER"` 启用。
+
+验证超时通常需要检查公网 443 的入站路径。先排查端口和网络，再重试测试签发，避免反复申请正式证书。已有手动配置的有效证书时，可停止定时器，将 `private/public-tls` 符号链接改名保存，再向服务发送 SIGHUP 以恢复原证书。
 
 ## 创建账号与重置密码
 
@@ -32,7 +82,11 @@ systemctl --user enable --now "$PWD/prompt-relay.service"
 
 ## 模型和附件
 
-Codex 和 Antigravity 的模型列表来自本机客户端，缓存约五分钟。Claude Cage 使用 Claude Code 的模型别名。模型权限和额度由登录客户端的账号决定。选“默认模型”时由客户端决定本次使用的模型。
+模型和推理档位来自各客户端，列表缓存约五分钟。选“默认模型”时由客户端决定本次使用的模型。切换到具体模型可以看到它提供的全部推理档位。没有可调档位的模型会隐藏“推理强度”。不同模型的档位含义和费用可能不同。
+
+- Codex 使用模型声明的推理强度，按次发送给本机客户端。
+- Claude Cage 从虚拟机内的 Claude Code 读取可选模型和推理强度。旧版无法返回列表时仍提供常用模型别名。
+- Antigravity 会将同一模型的不同推理档位合并为一个模型选项。文字和图片均使用选定的档位。
 
 图片通过客户端原生图片输入发送。浏览器会按需缩小大图。Windows 连接器将文本、代码和 Office 文件的正文附在问题后。PDF 逐页提取文字，没有文字的页面按图片处理。转发时请检查附件是否包含敏感信息。
 
@@ -58,7 +112,7 @@ Codex 和 Antigravity 的模型列表来自本机客户端，缓存约五分钟�
 3. 选好项目或会话后点“完全访问”，在授权弹窗内输入授权码。同一会话可以连续发送。切回只读、切换会话或项目、刷新页面或退出登录后需重新授权。
 4. 在 Windows 上运行 `node desktop/access.mjs rotate` 可替换授权码。下一次发送起旧码无效，不会终止已启动的操作。
 
-浏览器只在内存中持有签名密钥。每条完全访问请求都使用 Windows 连接器签发的单次随机数，签名包含消息、附件、模型、会话、项目、权限和分支选择。随机数绑定当前登录，60 秒失效。仍需信任提供网页脚本的服务器。
+浏览器只在内存中持有签名密钥。每条完全访问请求都使用 Windows 连接器签发的单次随机数，签名包含消息、附件、模型、推理强度、会话、项目、权限和分支选择。随机数绑定当前登录，60 秒失效。仍需信任提供网页脚本的服务器。
 
 ## 日常使用
 

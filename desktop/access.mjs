@@ -33,7 +33,7 @@ export function accessGuard(getCode = readCode) {
     pending.set(nonce, { scope, until: now + 60000 });
     return { nonce };
   }
-  function verify({ action, app, id, projectId, fork, text, access, scope, proof, model = 'default', files = [] }) {
+  function verify({ action, app, id, projectId, fork, text, access, scope, proof, model = 'default', files = [], effort = 'default' }) {
     const nonce = proof?.nonce;
     const item = pending.get(nonce);
     pending.delete(nonce);
@@ -43,7 +43,7 @@ export function accessGuard(getCode = readCode) {
     let code;
     try { code = getCode(); } catch { throw denied(); }
     if (!/^[a-f0-9]{24}$/.test(code)) throw denied();
-    const parts = action === 'unlock' ? ['unlock'] : ['send', app, access, id ?? null, projectId ?? null, fork === true, text, model, files];
+    const parts = action === 'unlock' ? ['unlock'] : ['send', app, access, id ?? null, projectId ?? null, fork === true, text, model, files, effort];
     const expected = createHmac('sha256', code).update(JSON.stringify(['relay-v1', nonce, ...parts])).digest();
     if (!timingSafeEqual(expected, Buffer.from(proof.mac, 'hex'))) throw denied();
   }

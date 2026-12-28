@@ -233,8 +233,10 @@ async function handle(req,res) {
   }
   const projectId = action === 'send' && body.projectId !== '' ? body.projectId : undefined;
   const model = action === 'send' ? body.model ?? 'default' : 'default';
+  const effort = action === 'send' ? body.effort ?? 'default' : 'default';
   const files = action === 'send' ? body.files ?? [] : [];
   if (typeof model !== 'string' || !/^[a-zA-Z0-9][\w./:-]{0,99}$/.test(model) ||
+      typeof effort !== 'string' || !/^(default|none|minimal|low|medium|high|xhigh|max|ultra|persistent)$/.test(effort) ||
       !Array.isArray(files) || files.length > 5 ||
       files.some(f => typeof f?.name !== 'string' || f.name.length > 200 || typeof f.data !== 'string') ||
       files.reduce((size,f) => size + f.data.length, 0) > 8 * 1024 * 1024 + 16) {
@@ -256,13 +258,25 @@ async function handle(req,res) {
     res.flushHeaders();
   }
   notify({key,action,app,id,projectId,fork,access,proof:body.proof,scope:lan?undefined:session.scope,
-    text:body.text,model,files});
+    text:body.text,model,effort,files});
+}
+function tlsOptions() {
+  const dir = existsSync('private/public-tls') ? 'private/public-tls' : 'private';
+  return { key:readFileSync(dir+'/key.pem'), cert:readFileSync(dir+'/cert.pem'), minVersion:'TLSv1.2' };
 }
 const server = httpsServer({
-  key:readFileSync('private/key.pem'),cert:readFileSync('private/cert.pem'), minVersion:'TLSv1.2',
+  ...tlsOptions(),
   requestTimeout:20000,headersTimeout:10000
 },(req,res)=>handle(req,res).catch(()=>fail(res,500,'服务暂时不可用。')));
 server.listen(port,'0.0.0.0');
+process.on('SIGHUP', () => {
+  try {
+    server.setSecureContext(tlsOptions());
+    console.log('TLS certificate reloaded');
+  } catch {
+    console.error('TLS reload failed. Keeping the previous certificate.');
+  }
+});
 
 if (httpPort) {
   httpServer({requestTimeout:20000,headersTimeout:10000}, (req,res) => {

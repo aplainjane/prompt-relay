@@ -111,9 +111,16 @@
             <button id="access-read" type="button" aria-pressed="true" title="只读聊天">只读</button>
             <button id="access-full" type="button" aria-pressed="false" aria-haspopup="dialog" title="允许 Codex 执行命令、联网和修改文件">完全访问</button>
           </div>
-          <select id="model" aria-label="选择模型">
-            <option value="default">默认模型</option>
-          </select>
+          <div class="model-options">
+            <select id="model" aria-label="选择模型">
+              <option value="default">默认模型</option>
+            </select>
+            <label id="effort-control" hidden>推理强度
+              <select id="effort" aria-label="推理强度">
+                <option value="default">默认</option>
+              </select>
+            </label>
+          </div>
         </div>
         <div id="project-path" hidden></div>
         <form id="compose">

@@ -1,0 +1,12 @@
+[Unit]
+Description=Renew the Prompt Relay IP certificate
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/prompt-relay
+ExecStart=/usr/bin/bash https.sh renew
+TimeoutStartSec=6min
+UMask=0077
+NoNewPrivileges=true
+LimitCORE=0

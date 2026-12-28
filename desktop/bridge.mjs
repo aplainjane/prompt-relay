@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { listenLocal } from './loopback.mjs';
 import { accessGuard } from './access.mjs';
 import { prepare, remember, restore } from './attachments.mjs';
+import { catalogModels, resolveModel } from './reasoning.mjs';
 import { catalog, selectDirectory } from './projects.mjs';
 import * as codex from './codex.mjs';
 import * as claude from './claude.mjs';
@@ -24,9 +25,7 @@ const catalogs = new Map();
 function models(client) {
   const current = catalogs.get(client);
   if (current?.until > Date.now()) return current.result;
-  const result = client.models().then(rows => rows.filter(m =>
-    typeof m.id === 'string' && /^[a-zA-Z0-9][\w./:-]{0,99}$/.test(m.id) && m.id !== 'default'
-  )).catch(() => {
+  const result = client.models().then(catalogModels).catch(() => {
     catalogs.delete(client);
     return [];
   });
@@ -94,12 +93,10 @@ async function respond(message, delta, signal) {
   try {
     const cwd = id == null ? selectDirectory(app, (await sessions(app)).projects, projectId) : undefined;
     signal.throwIfAborted();
-    if (model && model !== 'default' && !(await models(client)).some(m => m.id === model)) {
-      throw new Error('当前客户端未提供这个模型，请刷新列表后重选。');
-    }
+    const options = resolveModel(await models(client), model, message.effort);
     const prepared = await prepare(text,message.files);
     signal.throwIfAborted();
-    const answer = await client.send(id,prepared.text,delta,signal,model,cwd,fork,access,prepared.images);
+    const answer = await client.send(id,prepared.text,delta,signal,options.model,cwd,fork,access,prepared.images,options.effort);
     try { remember(app,answer.id,prepared); } catch { console.warn('未能缓存附件。'); }
     if (!allowed.has(app)) allowed.set(app,new Set());
     allowed.get(app).add(answer.id);

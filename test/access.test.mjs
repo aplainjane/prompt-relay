@@ -46,7 +46,7 @@ test('signatures are bound to the login, operation, client, project, thread and 
   const { api, guard, sign, code } = setup();
   await api.unlock(code);
   for (const change of [{ text: 'other' }, { id: 'other' }, { scope: 'other' }, { app: 'claude' },
-    { model:'other' }, { files:[{ name:'a', data:'YQ==' }] },
+    { model:'other' }, { effort:'high' }, { files:[{ name:'a', data:'YQ==' }] },
     { projectId: 'other' }, { fork: true }, { action: 'unlock' }, { access: 'read' }, { proof: null }]) {
     const msg = await sign();
     assert.throws(() => guard.verify({ ...msg, ...change }), denied);

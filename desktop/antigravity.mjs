@@ -1,5 +1,6 @@
 import {execFile, spawn} from 'node:child_process';
 import {promisify} from 'node:util';
+import {antigravityModels} from './reasoning.mjs';
 import {createReadStream} from 'node:fs';
 import {readdir, stat} from 'node:fs/promises';
 import {createInterface} from 'node:readline';
@@ -116,14 +117,11 @@ function executable() {
 
 export async function models() {
   const {stdout} = await promisify(execFile)(executable(), ['models'], {windowsHide:true,timeout:15000});
-  return stdout.split(/\r?\n/).flatMap(line => {
-    const [id,label] = line.trim().split('\t');
-    return id && label ? [{id,label}] : [];
-  });
+  return antigravityModels(stdout);
 }
 
 // The print interface accepts text. ACP also accepts native image content blocks.
-async function sendImages({cwd,signal,model,session,text,images,onDelta}) {
+async function sendImages({cwd,signal,model,session,text,images,onDelta,effort}) {
   const args = ['--settings',JSON.stringify({permissions}),'acp','--stdio','--sandbox','--include-default-customizations=false'];
   const child = spawn(executable(),args,{cwd,windowsHide:true,signal});
   child.stderr.resume();
@@ -170,6 +168,12 @@ async function sendImages({cwd,signal,model,session,text,images,onDelta}) {
     }
     if (!uuid.test(sessionId)) throw new Error('Antigravity 未返回有效会话。');
     if (model !== 'default') await call('session/set_model',{sessionId,modelId:model});
+    if (effort) {
+      const result = await call('session/set_config_option',{sessionId,configId:'thought_level',value:effort});
+      if (!result.configOptions?.some(o => o.id === 'thought_level' && o.currentValue === effort)) {
+        throw new Error('Antigravity 未确认所选推理强度，请重选或使用默认档。');
+      }
+    }
     const prompt = [{type:'text',text},...images.map(i=>({type:'image',mimeType:i.type,data:i.data}))];
     await call('session/prompt',{sessionId,prompt});
     if (/^⚠.*(?:quota|limit reached|exhausted)/i.test(answer.trim())) throw new Error('当前模型额度已用尽，请切换模型。');
@@ -182,11 +186,12 @@ async function sendImages({cwd,signal,model,session,text,images,onDelta}) {
   }
 }
 
-export async function send(id,text,onDelta,signal,model='default',cwd,fork,access,images=[]) {
+export async function send(id,text,onDelta,signal,model='default',cwd,fork,access,images=[],effort) {
   const binary = executable();
   const args=['--input-format','stream-json','--output-format','stream-json',
     '--disable-slash-commands','--settings',JSON.stringify({permissions}),'--print-timeout','5m'];
   if (model!=='default') args.push('--model',model);
+  if (effort) args.push('--effort',effort);
   const session=id ? identify(id) : null;
   if (session && !cwd) cwd=conversationProjects(session.kind).get(session.key)?.cwd;
   cwd ||= process.env.RELAY_WORKSPACE;
@@ -216,7 +221,7 @@ export async function send(id,text,onDelta,signal,model='default',cwd,fork,acces
     }
   }
   signal.throwIfAborted();
-  if (images.length) return sendImages({cwd,signal,model,session,text,images,onDelta});
+  if (images.length) return sendImages({cwd,signal,model,session,text,images,onDelta,effort});
   const cli=spawn(binary,args,{cwd,shell:false,windowsHide:true,signal,stdio:['pipe','pipe','pipe']});
   let failed=false;
   cli.on('error',()=>{ failed=true; });

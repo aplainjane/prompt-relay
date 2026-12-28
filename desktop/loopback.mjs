@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { rootCertificates } from 'node:tls';
 import { createServer } from 'node:http';
 import { request } from 'node:https';
 import { isIPv4 } from 'node:net';
@@ -80,7 +81,8 @@ export function listenLocal() {
     return;
   }
   try {
-    const ca = readFileSync(new URL('./relay-ca.pem', import.meta.url));
+    const privateCA = new URL('./relay-ca.pem', import.meta.url);
+    const ca = existsSync(privateCA) ? [...rootCertificates, readFileSync(privateCA)] : undefined;
     const target = { host, port, ca, hostHeader: host + ':' + port };
     const server = createServer((req, res) => forward(req, res, target));
     server.on('error', error => console.error(

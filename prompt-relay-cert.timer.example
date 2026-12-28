@@ -1,0 +1,11 @@
+[Unit]
+Description=Check the Prompt Relay IP certificate every 12 hours
+
+[Timer]
+OnCalendar=*-*-* 00,12:15:00
+RandomizedDelaySec=45min
+Persistent=true
+Unit=prompt-relay-cert.service
+
+[Install]
+WantedBy=timers.target
