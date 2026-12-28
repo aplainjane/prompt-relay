@@ -19,6 +19,11 @@ const projectFilter = byId('project-filter');
 const projectChoices = new Map();
 const projectFilters = new Map();
 const drafts = new Map();
+const draftPrefix='relay.draft.v1.';
+const cursors=new Map();
+let composerKey=null;
+let draftTimer;
+let editRevision=0;
 const groupStates = new Map();
 const modelChoices = new Map();
 const effortChoices = new Map();
@@ -108,7 +113,7 @@ function node(tag, className, label) {
 const icons = new Map();
 const iconBox = node('div');
 iconBox.hidden = true;
-for (const name of ['square-terminal', 'asterisk', 'orbit', 'copy', 'forward', 'eye', 'eye-off',
+for (const name of ['square-terminal', 'asterisk', 'orbit', 'copy', 'forward', 'eye', 'eye-off', 'square-pen',
   'folder', 'chevron-right', 'file-text', 'x', 'plus', 'chevrons-down-up', 'chevrons-up-down', 'zoom-in', 'zoom-out']) {
   const el = node('i');
   el.dataset.lucide = name;
@@ -328,14 +333,14 @@ function lock(reason = '') {
   historyRows = [];
   targetRows = [];
   forwarded = '';
-  drafts.clear();
+  clearDrafts();
   groupStates.clear();
   modelChoices.clear();
   effortChoices.clear();
-  fileDrafts.clear();
   attachments = [];
   forwardedFiles = [];
   byId('preview').close();
+  byId('rename-dialog').close();
   byId('chat').classList.remove('dragging');
   renderFiles();
   drawer(false);
@@ -407,7 +412,10 @@ async function status() {
     if (Number.isInteger(info.httpsPort) && info.httpsPort > 0 && info.httpsPort <= 65535) httpsPort = info.httpsPort;
     if (!info.authenticated) {
       if (authenticated) lock('登录已过期，请重新登录。');
-      else if (typeof relayAccess !== 'undefined') relayAccess.lock();
+      else {
+        clearDrafts();
+        if (typeof relayAccess !== 'undefined') relayAccess.lock();
+      }
       return;
     }
     const reconnect = !online && info.online;
@@ -417,13 +425,29 @@ async function status() {
       byId('gate').hidden = true;
       byId('workspace').hidden = false;
       restorePreferences();
+      restoreDrafts();
       try {
         const last=sessionStorage.getItem('relay.client');
         if (Object.hasOwn(clients,last)) app=last;
       } catch {}
+      let resumeThread;
+      try {
+        const key=sessionStorage.getItem('relay.composer');
+        sessionStorage.removeItem('relay.composer');
+        if (drafts.has(key)) {
+          const [client,thread,dir]=JSON.parse(key);
+          if (client===app && thread===null && dir) projectChoices.set(client,dir);
+          if (client===app && thread && !dir) resumeThread=thread;
+        }
+      } catch {}
       restoreAccess();
       selectChat(app);
-      loadSessions();
+      const initial=readEpoch, edits=editRevision;
+      loadSessions().then(()=>{
+        if (!resumeThread || initial!==readEpoch || stream || !authenticated) return;
+        const row=sessions.find(item=>item.id===resumeThread);
+        if (row && edits===editRevision && !attachments.length) selectChat(app,row);
+      });
       syncTasks(true);
       for (const other of Object.keys(clients)) if (other!==app) {
         cached('list?app='+other).catch(()=>{});
@@ -717,6 +741,52 @@ function directoryGroup(box, row, first, searching) {
   return { body, count };
 }
 
+let renameTarget;
+const renameDialog=byId('rename-dialog');
+const renameTitle=byId('rename-title');
+function openRename(row) {
+  renameTarget={client:app,id:row.id};
+  const title=row.title || '';
+  renameTitle.value=app==='claude' ? title.replace(/^(Desktop|CLI) · /,'') :
+    app==='antigravity' && row.id.startsWith('desktop:') ? title.replace(/^桌面 · /,'') : title;
+  byId('rename-note').textContent='将在工作站上更新 '+clients[app].name+' 的会话标题。';
+  setMessage('rename-error','');
+  renameDialog.showModal();
+  renameTitle.select();
+}
+byId('rename-cancel').onclick=()=>renameDialog.close();
+renameDialog.onclose=()=>{ renameTarget=null; renameTitle.value=''; };
+byId('rename-form').onsubmit=async event=>{
+  event.preventDefault();
+  const target=renameTarget, token=generation;
+  const title=renameTitle.value.trim();
+  if (!title) return setMessage('rename-error','请输入会话名。');
+  if (!target || byId('rename-save').disabled) return;
+  const {client,id:thread}=target;
+  byId('rename-save').disabled=true;
+  setMessage('rename-error','');
+  try {
+    const saved=await request('rename',{app:client,id:thread,title});
+    if (token!==generation) return;
+    if (saved.id!==thread || !saved.title) throw new Error('工作站未确认新标题。');
+    const path='list?app='+client;
+    for (const row of [tabState.get(client)?.row,...(cache.get(path)?.data.sessions || []),
+      ...(app===client ? [activeSession,...sessions] : [])]) {
+      if (row?.id===thread) row.title=saved.title;
+    }
+    for (const j of jobs.values()) if (j.app===client && j.row?.id===thread) j.row.title=saved.title;
+    if (renameTarget===target) renameDialog.close();
+    if (app===client) {
+      if (id===thread) byId('title').textContent=saved.title;
+      renderList();
+      loadSessions(true);
+    } else cache.delete(path);
+    toast('会话名已保存到工作站');
+  } catch (error) {
+    if (renameTarget===target) setMessage('rename-error',error.message);
+  } finally { byId('rename-save').disabled=false; }
+};
+
 function renderList(target = false) {
   const box = byId(target ? 'targets' : 'sessions');
   const query = byId(target ? 'filter' : 'search').value.trim().toLowerCase();
@@ -735,15 +805,30 @@ function renderList(target = false) {
     button.setAttribute('aria-current', String(!target && row.id === id));
     button.append(node('span', '', title));
     button.title = row.projectLabel ? row.projectLabel + ' · ' + title : title;
-    if (row.updatedAt) {
+    const task=!target && runningFor(app,row.id);
+    const slot=threadKey(app,row.id);
+    if (!target && (drafts.has(slot) || fileDrafts.has(slot) || (task && drafts.has(jobKey(task))))) {
+      button.append(node('small','draft','草稿'));
+    } else if (row.updatedAt) {
       const date = new Date(row.updatedAt);
       const fmt = date.toDateString() === new Date().toDateString()
         ? { hour: '2-digit', minute: '2-digit' } : { month: 'numeric', day: 'numeric' };
       button.append(node('small', '', date.toLocaleString('zh-CN', fmt)));
     }
-    if (!target && runningFor(app,row.id)) button.classList.add('busy');
+    if (task) button.classList.add('busy');
     button.onclick = () => target ? forwardTo(row) : selectChat(app, row);
-    group.body.append(button);
+    if (target) group.body.append(button);
+    else {
+      const line=node('div','session-row');
+      const edit=node('button','rename');
+      edit.title=task?'任务完成后可改名':'重命名会话';
+      edit.setAttribute('aria-label','重命名 '+title);
+      edit.disabled=Boolean(task);
+      edit.append(icon('square-pen'));
+      edit.onclick=()=>openRename(row);
+      line.append(button,edit);
+      group.body.append(line);
+    }
     group.count.textContent = group.body.childElementCount;
   }
   if (!target) updateFoldAll();
@@ -762,6 +847,7 @@ function applyList(data) {
     if (current.note && byId('warning').hidden && !stream) setMessage('warning',current.note);
   }
   renderProjects();
+  if (composerKey && !id && !stream) switchProjectDraft();
   renderList();
   updateControls();
 }
@@ -833,13 +919,15 @@ function renderFiles() {
   box.replaceChildren(...attachments.map((file, i) => fileChip(file, () => {
     attachments.splice(i, 1);
     renderFiles();
+    saveDraft();
   })));
   checkSize();
 }
 
 async function addFiles(files) {
   if (!files.length || byId('attach').disabled || !authenticated) return;
-  const epoch = readEpoch;
+  const key=composerKey, token=generation;
+  const existing=attachments;
   loadingFiles = true;
   byId('file-progress').hidden = false;
   updateControls();
@@ -848,15 +936,24 @@ async function addFiles(files) {
     const added = [];
     for (const file of files) {
       added.push(await encodeFile(file));
-      if (epoch !== readEpoch) return;
-      validateFiles([...attachments, ...added]);
+      if (token !== generation) return;
+      validateFiles([...existing, ...added]);
     }
+    if (key!==composerKey) {
+      const target=[...(fileDrafts.get(key)||[]),...added];
+      validateFiles(target);
+      fileDrafts.set(key,target);
+      renderList();
+      return;
+    }
+    validateFiles([...attachments,...added]);
     attachments.push(...added);
     renderFiles();
+    saveDraft();
     byId('attachments').scrollLeft = byId('attachments').scrollWidth;
     if (matchMedia('(pointer: fine)').matches) input.focus();
   } catch (error) {
-    if (epoch === readEpoch) toast(error.message);
+    if (token === generation) toast(error.message);
   } finally {
     loadingFiles = false;
     byId('file-progress').hidden = true;
@@ -1023,6 +1120,94 @@ function draftKey() {
   return JSON.stringify([app, id]);
 }
 
+// Conversation history is indexed by thread. Unsent inputs also need distinct
+// slots before a thread exists and while a background job accepts instructions.
+const threadKey=(client,thread)=>JSON.stringify([client,thread]);
+const newKey=(client,dir)=>JSON.stringify([client,null,dir || '']);
+const jobKey=j=>JSON.stringify([j.app,'job',j.job]);
+function currentKey() {
+  return stream ? jobKey(stream) : id ? draftKey() : newKey(app,project.value || projectChoices.get(app));
+}
+function clearDrafts() {
+  clearTimeout(draftTimer);
+  composerKey=null;
+  drafts.clear();
+  cursors.clear();
+  fileDrafts.clear();
+  try {
+    sessionStorage.removeItem('relay.composer');
+    sessionStorage.removeItem('relay.lastJob');
+    sessionStorage.removeItem('relay.seenJobs');
+    for (const key of Object.keys(sessionStorage)) if (key.startsWith(draftPrefix)) sessionStorage.removeItem(key);
+  } catch {}
+}
+function restoreDrafts() {
+  try {
+    for (const key of Object.keys(sessionStorage)) {
+      if (!key.startsWith(draftPrefix)) continue;
+      const text=sessionStorage.getItem(key);
+      if (text) drafts.set(key.slice(draftPrefix.length),text);
+    }
+  } catch {}
+}
+function storeText(key,text) {
+  if (!key || drafts.get(key)===text) return;
+  if (text) drafts.set(key,text);
+  else { drafts.delete(key); cursors.delete(key); }
+  try {
+    if (text) sessionStorage.setItem(draftPrefix+key,text);
+    else sessionStorage.removeItem(draftPrefix+key);
+  } catch {
+    try { sessionStorage.removeItem(draftPrefix+key); } catch {}
+  }
+}
+function saveDraft() {
+  clearTimeout(draftTimer);
+  if (!composerKey || !authenticated) return;
+  storeText(composerKey,input.value);
+  if (input.value) cursors.set(composerKey,[input.selectionStart,input.selectionEnd,input.selectionDirection]);
+  if (attachments.length) fileDrafts.set(composerKey,attachments);
+  else fileDrafts.delete(composerKey);
+}
+function bindDraft(key) {
+  composerKey=key;
+  input.value=drafts.get(key) || '';
+  attachments=fileDrafts.get(key) || [];
+  const cursor=cursors.get(key);
+  if (cursor) input.setSelectionRange(...cursor);
+  renderFiles();
+  resize();
+}
+function moveDraft(from,to) {
+  if (from===to) return;
+  const text=drafts.get(from);
+  if (text) {
+    storeText(to,[text,drafts.get(to)].filter(Boolean).join('\n\n'));
+    if (cursors.has(from)) cursors.set(to,cursors.get(from));
+    storeText(from,'');
+  }
+  if (fileDrafts.has(from)) {
+    fileDrafts.set(to,[...(fileDrafts.get(to)||[]),...fileDrafts.get(from)]);
+    fileDrafts.delete(from);
+  }
+}
+function switchProjectDraft() {
+  if (id || stream || !composerKey || currentKey()===composerKey) return;
+  saveDraft();
+  if (composerKey===newKey(app,'')) moveDraft(composerKey,currentKey());
+  bindDraft(currentKey());
+}
+function savePageDraft() {
+  saveDraft();
+  if (!authenticated) return;
+  try {
+    if (composerKey && !stream && input.value) sessionStorage.setItem('relay.composer',composerKey);
+    else sessionStorage.removeItem('relay.composer');
+    if (stream) sessionStorage.setItem('relay.lastJob',stream.job);
+  } catch {}
+}
+window.addEventListener('pagehide',savePageDraft);
+
 function paintHistory(rows) {
   historyRows=rows;
   firstRow=rows.length;
@@ -1042,13 +1227,8 @@ async function selectChat(key, row = null, extra = '', files = [], task = null) 
   const epoch=++readEpoch;
   drawer(false);
   tabState.set(app,{row:activeSession,job:stream?.job});
-  if (stream) stream.draft=input.value;
-  else {
-    if (input.value) drafts.set(draftKey(),input.value);
-    else drafts.delete(draftKey());
-    if (attachments.length) fileDrafts.set(draftKey(),attachments);
-    else fileDrafts.delete(draftKey());
-  }
+  saveDraft();
+  composerKey=null;
   stream=task || runningFor(key,row?.id) || null;
   setClient(key);
   id=row?.id ?? null;
@@ -1069,14 +1249,14 @@ async function selectChat(key, row = null, extra = '', files = [], task = null) 
   setMessage('warning',stream?'':row?.note || '');
   byId('jump').hidden=true;
   const draft=draftKey();
+  const targetKey=stream && files.length ? threadKey(app,row?.id || stream.thread) : currentKey();
   if (extra || files.length) {
-    drafts.set(draft,[drafts.get(draft),extra].filter(Boolean).join('\n\n'));
-    fileDrafts.set(draft,[...(fileDrafts.get(draft)||[]),...files]);
-    toast('已放入输入框，确认后发送');
+    storeText(targetKey,[drafts.get(targetKey),extra].filter(Boolean).join('\n\n'));
+    cursors.delete(targetKey);
+    if (files.length) fileDrafts.set(targetKey,[...(fileDrafts.get(targetKey)||[]),...files]);
+    toast(stream && files.length?'已保存到会话草稿，任务结束后可发送':'已放入输入框，确认后发送');
   }
-  input.value=stream ? stream.draft || '' : drafts.get(draft) || '';
-  attachments=stream?[]:fileDrafts.get(draft) || [];
-  renderFiles();
+  bindDraft(currentKey());
   const stored=histories.get(draft);
   const base=stream?.base || stored?.rows;
   if (stream && !stream.base && stored) stream.base=stored.rows;
@@ -1163,10 +1343,11 @@ async function chooseDestination(key) {
 }
 
 function forwardTo(row) {
-  const key = JSON.stringify([destination, row?.id ?? null]);
+  const dir=projectChoices.get(destination) || cache.get('list?app='+destination)?.data.projects?.find(p=>p.default)?.id;
+  const key = row ? threadKey(destination,row.id) : newKey(destination,dir);
   let payload = { text: forwarded, files: forwardedFiles };
   if (forwarded === null) {
-    const draft = key === draftKey() ? input.value : drafts.get(key);
+    const draft = key === composerKey ? input.value : drafts.get(key);
     const limit = maxLength - (draft ? draft.length + 2 : 0);
     if (limit < 32) {
       setMessage('transfer-range', '目标会话的草稿太长，请先整理草稿或选择其他会话。');
@@ -1174,7 +1355,7 @@ function forwardTo(row) {
     }
     payload = transcript(limit);
   }
-  const existing = key === draftKey() ? attachments : fileDrafts.get(key) || [];
+  const existing = key === composerKey ? attachments : fileDrafts.get(key) || [];
   try {
     validateFiles([...existing, ...payload.files]);
   } catch (error) {
@@ -1293,7 +1474,7 @@ let syncing=false;
 async function syncTasks(restore=false) {
   if (!authenticated || syncing || !online) return;
   syncing=true;
-  const token=generation, epoch=readEpoch;
+  const token=generation, epoch=readEpoch, edits=editRevision;
   try {
     const data=await request('jobs',undefined,AbortSignal.timeout?.(10000));
     if (token!==generation) return;
@@ -1319,6 +1500,10 @@ async function syncTasks(restore=false) {
         Object.assign(j,info);
         if (j===stream && changed) updateControls();
       }
+      if (j!==stream && j.state!=='running' && (j.thread || j.id)) {
+        const key=threadKey(j.app,j.thread || j.id);
+        if (composerKey!==key) moveDraft(jobKey(j),key);
+      }
     }
     for (const [key,j] of jobs) {
       if (found.has(key) || j.sending || (j.local && !j.seen) || j.started>Date.now()-10000) continue;
@@ -1327,7 +1512,7 @@ async function syncTasks(restore=false) {
       refresh=true;
     }
     if (refresh) { renderTasks(); renderList(); }
-    if (epoch===readEpoch && !stream && !input.value && !attachments.length) {
+    if (epoch===readEpoch && !stream && (!input.value || (restore && edits===editRevision)) && !attachments.length) {
       const current=runningFor(app,id);
       if (current) openJob(current);
       else if (restore && !id) {
@@ -1377,7 +1562,7 @@ function releaseJob(j) {
   stream=null;
   j.seen=true;
   try { sessionStorage.setItem('relay.seenJobs',JSON.stringify([...jobs.values()].filter(t=>t.seen).map(t=>t.job).slice(-32))); } catch {}
-  j.base=j.input=j.result=j.partial=j.draft=j.supplements=undefined;
+  j.base=j.input=j.result=j.partial=j.supplements=undefined;
   cache.delete('list?app='+app);
   renderTasks();
   resize();
@@ -1399,9 +1584,9 @@ function finishJob(j,reply,follow) {
   historyRows=[...historyRows,...turn];
   rememberRows(draftKey(),historyRows);
   if (follow) { latest(); followImages(answer); }
-  input.value=[input.value,drafts.get(draftKey())].filter(Boolean).join('\n\n');
-  attachments=fileDrafts.get(draftKey()) || [];
-  renderFiles();
+  saveDraft();
+  moveDraft(jobKey(j),draftKey());
+  bindDraft(draftKey());
   const needsHistory=!j.base && !!j.id;
   const epoch=readEpoch;
   const shown=historyRows;
@@ -1440,9 +1625,12 @@ function failJob(j,error) {
     reply?.remove();
   }
   byId('empty').hidden=!!id || !!j.partial;
-  input.value=input.value || j.input?.text || '';
-  attachments=j.input?.files || [];
-  renderFiles();
+  saveDraft();
+  const key=id ? draftKey() : newKey(app,j.projectId || project.value);
+  moveDraft(jobKey(j),key);
+  if (!drafts.has(key)) storeText(key,j.input?.text || '');
+  if (!fileDrafts.has(key) && j.input?.files?.length) fileDrafts.set(key,j.input.files);
+  bindDraft(key);
   setMessage('warning',j.error);
   releaseJob(j);
   remindAccess();
@@ -1482,11 +1670,10 @@ async function sendMessage(fork) {
   byId('fork').hidden=true;
   byId('empty').hidden=true;
   setMessage('warning','');
-  drafts.delete(draftKey());
-  fileDrafts.delete(draftKey());
-  input.value='';
-  attachments=[];
-  renderFiles();
+  clearTimeout(draftTimer);
+  storeText(composerKey,'');
+  fileDrafts.delete(composerKey);
+  bindDraft(jobKey(j));
   resize();
   updateControls();
   renderTasks();
@@ -1505,7 +1692,7 @@ async function sendMessage(fork) {
     const info=await request('start',payload);
     if (token!==generation) return;
     Object.assign(j,info,{sending:false});
-    try { sessionStorage.setItem('relay.lastJob',job); } catch {}
+    if (stream===j) try { sessionStorage.setItem('relay.lastJob',job); } catch {}
     if (j.stopping) {
       try { await request('stop',{job}); } catch { j.stopping=false; updateControls(); toast('未确认停止，请重试'); }
     }
@@ -1534,7 +1721,7 @@ async function steerJob() {
     if (token!==generation || j.stopping) return;
     const result=await request('steer',payload,AbortSignal.timeout?.(40000));
     if (token!==generation || !result.ok) return;
-    j.draft='';
+    storeText(jobKey(j),'');
     if (stream===j) {
       input.value='';
       resize();
@@ -1563,7 +1750,12 @@ byId('compose').onsubmit = event => {
 };
 byId('fork').onclick = () => sendMessage(true);
 
-input.oninput = resize;
+input.oninput = () => {
+  editRevision++;
+  resize();
+  clearTimeout(draftTimer);
+  draftTimer=setTimeout(saveDraft,150);
+};
 input.onkeydown = event => {
   if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return;
   if (matchMedia('(pointer: coarse)').matches && !event.ctrlKey && !event.metaKey) return;
@@ -1573,15 +1765,19 @@ input.onkeydown = event => {
 byId('stop').onclick = stopJob;
 byId('search').oninput = () => renderList();
 project.onchange = () => {
+  editRevision++;
   projectChoices.set(app, project.value);
+  switchProjectDraft();
   showProjectPath();
   checkSize();
 };
 projectFilter.onchange = () => {
+  editRevision++;
   projectFilters.set(app, projectFilter.value);
   if (projectFilter.value) groupStates.set(app + ':' + projectFilter.value, true);
   projectChoices.set(app, projectFilter.value);
   renderProjects();
+  switchProjectDraft();
   renderList();
   checkSize();
 };
@@ -1613,6 +1809,7 @@ byId('jump').onclick = latest;
 window.addEventListener('online', () => { if (authenticated) status(); });
 window.addEventListener('offline', () => setOnline(false));
 document.addEventListener('visibilitychange', () => {
+  if (document.hidden) savePageDraft();
   if (!document.hidden && authenticated) { status(); syncTasks(); pollJob(stream); }
 });
 setInterval(() => { if (authenticated && !document.hidden) {

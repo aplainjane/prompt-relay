@@ -243,7 +243,7 @@ async function handle(req,res) {
   }
   const action = new Map([['POST /api/start','send'],['POST /api/steer','steer'],['GET /api/jobs','jobs'],['GET /api/job','job'],['POST /api/stop','stop'],
     ['GET /api/models','models'],['GET /api/quota','quota'],['GET /api/list','list'],['GET /api/read','read'],['POST /api/send','send'],
-    ['POST /api/ticket','ticket'],['POST /api/unlock','unlock']]).get(method+' '+path);
+    ['POST /api/rename','rename'],['POST /api/ticket','ticket'],['POST /api/unlock','unlock']]).get(method+' '+path);
   if (!action) return fail(res,404,'无此接口。');
   const authorizing = action === 'ticket' || action === 'unlock';
   const app = ['ticket','jobs','job','stop'].includes(action) ? 'codex' : method === 'POST' ? body.app : url.searchParams.get('app');
@@ -256,7 +256,9 @@ async function handle(req,res) {
   if (writing && access !== 'full' && body.proof != null) return fail(res,400,'权限与授权信息不匹配。');
   if (action==='steer' && (typeof body.job!=='string' || !/^[0-9a-f]{32}$/.test(body.job) ||
       body.files!=null || body.id!=null || body.projectId!=null || body.fork)) return fail(res,400,'补发参数无效。');
-  const id = action==='send'?body.id:url.searchParams.get('id');
+  const id = action==='send' || action==='rename' ? body.id : url.searchParams.get('id');
+  if (action==='rename' && (!id || typeof body.title!=='string' || !body.title.trim() ||
+      body.title.length>100 || /[\x00-\x1f\x7f]/.test(body.title))) return fail(res,400,'请输入 1 到 100 个字符的单行会话名。');
   if (!allowedApps.has(app) || (id!=null && (typeof id!=='string' || !id || id.length>140)) || (action==='read' && !id)) {
     return fail(res,400,'会话参数有误。');
   }
@@ -298,6 +300,7 @@ async function handle(req,res) {
     res.flushHeaders();
   }
   notify({key,action,app,id,projectId,fork,access,proof:body.proof,scope:lan?undefined:session.scope,
+    title:action==='rename' ? body.title.trim() : undefined,
     refresh:action==='quota' && url.searchParams.get('refresh')==='1',
     owner:session.scope,background:path==='/api/start',job:method==='POST'?body.job:url.searchParams.get('job'),
     version:Number(url.searchParams.get('v') ?? -1),includeInput:url.searchParams.has('input'),

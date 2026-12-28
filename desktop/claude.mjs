@@ -20,12 +20,15 @@ export function isCliEntry(value) {
 
 // Read the guest's transcripts by Claude UUID. The workbench's own record IDs
 // cannot be used with --resume, and Desktop may own several transcript segments.
-async function inCage(isCliEntry) {
+export async function inCage(isCliEntry) {
   const fs = require('node:fs');
   const path = require('node:path');
   const os = require('node:os');
   const { createInterface } = require('node:readline');
   const [mode, selected, id] = process.argv.slice(1);
+  const newTitle=mode==='rename' ? JSON.parse(fs.readFileSync(0,'utf8')).title : null;
+  if (mode==='rename' && (!id || typeof newTitle!=='string' || !newTitle.trim() ||
+      newTitle.length>100 || /[\x00-\x1f\x7f]/.test(newTitle))) throw new Error('Invalid rename');
   const legacy = path.join(os.homedir(), '.claude', 'projects');
   let active;
   if (selected && fs.existsSync(selected)) {
@@ -143,6 +146,34 @@ async function inCage(isCliEntry) {
     } catch { return null; }
   }
 
+  function customTitle(file,uuid) {
+    const fd=fs.openSync(file,'r');
+    try {
+      // A single tool result may be larger than the tail. Scan backwards,
+      // overlapping blocks so a title record can straddle the boundary.
+      const size=fs.fstatSync(fd).size, block=128*1024;
+      const buf=Buffer.alloc(Math.min(block+4096,size));
+      for (let end=size;end>0;end-=block) {
+        const start=Math.max(0,end-block);
+        const count=fs.readSync(fd,buf,0,Math.min(buf.length,size-start),start);
+        const part=buf.subarray(0,count);
+        if (!part.includes('"custom-title"')) continue;
+        for (const line of part.toString().split('\n').reverse()) {
+          if (!line.includes('"custom-title"')) continue;
+          try {
+            const item=JSON.parse(line);
+            if (item.type==='custom-title' && item.sessionId===uuid && typeof item.customTitle==='string') return item.customTitle;
+          } catch {}
+        }
+      }
+    } finally { fs.closeSync(fd); }
+  }
+  function idle(uuid) {
+    const live=liveIds();
+    if (live && !live.has(uuid)) return true;
+    console.log(JSON.stringify({busy:true}));
+    return false;
+  }
   const summaries = [];
   const files = new Map();
   if (active) {
@@ -174,7 +205,7 @@ async function inCage(isCliEntry) {
     for (const ref of refs) owners.set(ref, (owners.get(ref) || 0) + 1);
     if (singleProfile && !meta.isArchived && path.basename(relative, '.json') === meta.sessionId &&
         typeof meta.cwd === 'string' && path.isAbsolute(meta.cwd)) {
-      desktop.push({ meta, refs });
+      desktop.push({ meta, refs, metadataFile:file });
     }
   }
 
@@ -185,7 +216,7 @@ async function inCage(isCliEntry) {
     else if (!mounted) row.note = '原项目暂时不可用，请在 Cage 中重新挂载。';
     summaries.push(row);
   }
-  for (const { meta, refs } of desktop) {
+  for (const { meta, refs, metadataFile } of desktop) {
     const project = meta.cwd.replace(/[^a-zA-Z0-9]/g, '-');
     const matching = refs.filter(ref => owners.get(ref) === 1 && files.get(ref)?.project === project);
     if (!matching.length) continue;
@@ -196,6 +227,19 @@ async function inCage(isCliEntry) {
     if (id && id !== key) continue;
     const selectedId = current ? key : matching.at(-1);
     const { file } = files.get(selectedId);
+    if (mode==='rename') {
+      if (!idle(selectedId)) return;
+      const original=fs.readFileSync(metadataFile,'utf8');
+      if (JSON.stringify(JSON.parse(original))!==JSON.stringify(meta)) throw new Error('Session changed');
+      const temp=metadataFile+'.'+require('node:crypto').randomUUID()+'.tmp';
+      fs.writeFileSync(temp,JSON.stringify({...meta,title:newTitle}),{flag:'wx',mode:0o600});
+      try {
+        if (fs.readFileSync(metadataFile,'utf8')!==original) throw new Error('Session changed');
+        fs.renameSync(temp,metadataFile);
+      } finally { fs.rmSync(temp,{force:true}); }
+      console.log(JSON.stringify({prefix:'Desktop · ',title:JSON.parse(fs.readFileSync(metadataFile,'utf8')).title}));
+      return;
+    }
     if (mode === 'read') {
       const item = await inspect(file, selectedId, true);
       console.log(JSON.stringify({ messages: item?.messages || [] }));
@@ -210,15 +254,28 @@ async function inCage(isCliEntry) {
     if (!record || owners.has(uuid) || (id && id !== uuid)) continue;
     const item = await inspect(record.file, uuid);
     if (!item) continue;
+    if (mode==='rename') {
+      if (!idle(uuid)) return;
+      if (fs.realpathSync(record.file)!==record.file || fs.statSync(record.file).nlink!==1) throw new Error('Ambiguous file');
+      const entry=JSON.stringify({type:'custom-title',customTitle:newTitle,sessionId:uuid});
+      const fd=fs.openSync(record.file,fs.constants.O_RDWR|fs.constants.O_APPEND|fs.constants.O_NOFOLLOW);
+      try {
+        const last=Buffer.alloc(1);
+        fs.readSync(fd,last,0,1,fs.fstatSync(fd).size-1);
+        fs.writeFileSync(fd,(last[0]===10?'':'\n')+entry+'\n');
+      } finally { fs.closeSync(fd); }
+      console.log(JSON.stringify({prefix:'CLI · ',title:customTitle(record.file,uuid)}));
+      return;
+    }
     if (mode === 'read') {
       console.log(JSON.stringify({ messages: item.messages }));
       return;
     }
     const matched = item.cwd?.replace(/[^a-zA-Z0-9]/g, '-') === record.project;
-    add({ id: uuid, title: 'CLI · ' + item.title, cwd: matched ? item.cwd : '',
+    add({ id: uuid, title: 'CLI · ' + (customTitle(record.file,uuid) || item.title), cwd: matched ? item.cwd : '',
       updatedAt: fs.statSync(record.file).mtimeMs }, true);
   }
-  if (mode === 'read') throw new Error('Unavailable session');
+  if (mode !== 'list') throw new Error('Unavailable session');
   if (active && summaries.length) {
     const running = liveIds();
     for (const row of summaries) {
@@ -318,6 +375,19 @@ export async function inventory(signal) {
   const preferred = sessions.find(row => !row.readOnly)?.cwd || hosts.keys().next().value;
   const projects = Array.from(hosts.keys(), cwd => ({ cwd, default: cwd === preferred }));
   return { sessions, projects, hosts, loggedIn: Boolean(directory) };
+}
+
+export async function rename(id,title,signal) {
+  if (!sessionId.test(id)) throw new Error('Claude 会话编号无效。');
+  const dir=await profile(signal);
+  if (!dir) throw new Error(loginHint);
+  const result=await query(['run','node','-e',guestProgram,'rename',dir,id],signal,{title}).catch(()=>{
+    signal?.throwIfAborted();
+    throw new Error('无法更新 Cage 会话名称，请检查虚拟机并刷新列表。');
+  });
+  if (result.busy) throw new Error('请先关闭正在占用这条会话的 Claude 客户端，再重试。');
+  if (result.title!==title) throw new Error('Claude 未确认新标题，请刷新列表。');
+  return result.prefix+result.title;
 }
 
 export async function read(id) {

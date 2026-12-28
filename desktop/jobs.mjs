@@ -12,13 +12,16 @@ export function jobStore() {
       if (++count > 24 || size > 64*1024*1024 || Date.now()-j.finished > 3600000) jobs.delete(j.job);
     }
   }
+  function running(app,id) {
+    return Boolean(id) && [...jobs.values()].some(j=>j.state==='running' && j.app===app && (j.id===id || j.thread===id));
+  }
   function start(msg, run) {
     const {job,app,id,projectId,text,files,owner} = msg;
     if (typeof job!=='string' || !/^[0-9a-f]{32}$/.test(job) || !owner) throw new Error('任务编号无效。');
     if (jobs.has(job)) throw new Error('任务已提交，请刷新进度。');
     const active = [...jobs.values()].filter(j=>j.state==='running');
     if (active.length >= 8) throw new Error('已有 8 个任务运行中，请稍后再试。');
-    if (id && active.some(j=>j.app===app && (j.id===id || j.thread===id))) throw new Error('这条会话正在运行。');
+    if (running(app,id)) throw new Error('这条会话正在运行。');
     const ctrl = new AbortController();
     const j = {job,app,id,owner,projectId,text,files,ctrl,started:Date.now(),state:'running',version:0,
       access:msg.access ?? 'read',supplements:[],partial:'',steps:['正在连接客户端']};
@@ -84,5 +87,5 @@ export function jobStore() {
     return {...summary(j),partial:j.partial,steps:j.steps,supplements:j.supplements,result:j.result,error:j.error,code:j.code,
       ...(includeInput && {input:{text:j.text,files:j.files}})};
   }
-  return {start,query,steer,prune};
+  return {start,query,steer,prune,running};
 }

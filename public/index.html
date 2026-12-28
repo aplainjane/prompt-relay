@@ -139,6 +139,19 @@
       </div>
     </main>
   </div>
+  <dialog id="rename-dialog" aria-labelledby="rename-heading">
+    <div class="side-head">
+      <h2 id="rename-heading">重命名会话</h2>
+      <button id="rename-cancel" aria-label="取消"><i data-lucide="x"></i></button>
+    </div>
+    <form id="rename-form">
+      <label for="rename-title">会话名称</label>
+      <div class="field"><input id="rename-title" maxlength="100" autocomplete="off" required></div>
+      <small id="rename-note"></small>
+      <div id="rename-error" role="alert" hidden></div>
+      <button class="primary" id="rename-save">保存到工作站</button>
+    </form>
+  </dialog>
   <dialog id="preview" aria-labelledby="preview-title">
     <div class="preview-head">
       <div><h2 id="preview-title"></h2><small id="preview-size"></small></div>

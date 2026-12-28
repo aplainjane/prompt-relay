@@ -162,6 +162,16 @@ async function checkThread(call, id) {
   return thread;
 }
 
+export async function rename(id,name,signal) {
+  return withServer(async call=>{
+    await checkThread(call,id);
+    await call('thread/name/set',{threadId:id,name});
+    const thread=await checkThread(call,id);
+    if (thread.name!==name) throw new Error('Codex 尚未确认新名称，请刷新列表。');
+    return thread.name;
+  },signal);
+}
+
 export async function read(id) {
   return withServer(async call => {
     const thread = await checkThread(call, id);

@@ -139,6 +139,18 @@ select:disabled { cursor: default; opacity: 1; }
 .entry span, header h1 { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: left; }
 .entry small { color: var(--muted); font-size: 11px; margin-left: auto; flex-shrink: 0; }
 .entry[aria-current=true] { font-weight: 550; color: var(--accent); background: var(--soft); }
+.session-row { display: flex; align-items: center; gap: 2px; }
+.session-row .entry { flex: 1; min-width: 0; }
+.entry small.draft { color: var(--accent); font-weight: 600; }
+.rename { color: var(--muted); padding: 8px; }
+.rename svg { width: 14px; height: 14px; }
+@media (hover:hover) and (pointer:fine) {
+  .session-row:not(:hover):not(:focus-within) .rename { opacity: 0; }
+}
+#rename-form .field { margin: 6px 0; }
+#rename-note { color: var(--muted); }
+#rename-error { color: #a13718; margin-top: 8px; }
+#rename-save { width: 100%; margin-top: 14px; }
 .side-foot { border-top: 1px solid var(--line); padding: 10px 4px calc(10px + env(safe-area-inset-bottom)); }
 #connection { font-size: 13px; color: var(--muted); display: flex; gap: 8px; align-items: center; }
 #connection::before { content: ""; width: 7px; height: 7px; border-radius: 100%; background: #dc7735; }

@@ -85,6 +85,22 @@ async function respond(message, delta, signal) {
   else if (access !== 'read' || message.proof != null) throw new Error('权限参数无效。');
   if (['jobs','job','stop'].includes(action)) return tasks.query(message);
   if (action==='steer') return tasks.steer(message,display(text));
+  if (action==='rename') {
+    const {id,title}=message;
+    if (typeof title!=='string' || !title.trim() || title.length>100 || /[\x00-\x1f\x7f]/.test(title)) {
+      throw new Error('会话名无效。');
+    }
+    const lock=app+':'+id;
+    if (busy.has(lock) || tasks.running(app,id)) throw new Error('会话正在使用中，请在任务完成后改名。');
+    busy.add(lock);
+    try {
+      const data=await sessions(app);
+      if (!data.sessions.some(row=>row.id===id)) throw new Error('未找到该会话，请刷新列表。');
+      signal.throwIfAborted();
+      const saved=await client.rename(id,title,signal);
+      return {id,title:display(saved)};
+    } finally { busy.delete(lock); }
+  }
   if (action === 'models') return {models:await models(client)};
   if (action === 'quota') return quota(app,client,message.refresh);
   if (action === 'list') {

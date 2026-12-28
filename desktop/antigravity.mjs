@@ -26,8 +26,10 @@ function conversationProjects(kind) {
   let db;
   try {
     db = new DatabaseSync(join(root(kind),'..','conversation_summaries.db'), {readOnly:true});
-    const rows = db.prepare('SELECT conversation_id, workspace_uris, project_id FROM conversation_summaries');
+    const rows = db.prepare('SELECT conversation_id, title, workspace_uris, project_id FROM conversation_summaries');
     for (const row of rows.iterate()) {
+      const details={title:row.title,projectId:row.project_id};
+      projects.set(row.conversation_id,details);
       if (!row.workspace_uris) continue;
       try {
         const uris = JSON.parse(row.workspace_uris);
@@ -35,7 +37,7 @@ function conversationProjects(kind) {
         const uri = new URL(uris[0]);
         if (uri.protocol !== 'file:' || uri.host) continue;
         const cwd = fileURLToPath(uri);
-        projects.set(row.conversation_id, {cwd, projectId:row.project_id});
+        details.cwd=cwd;
       } catch { continue; }
     }
   } catch {
@@ -108,14 +110,42 @@ export async function list() {
         const [first]=await history(file,true);
         if (!first) continue;
         const prefix=kind==='desktop'?'桌面 · ':'';
-        const cwd=projects.get(entry.name)?.cwd || '';
-        sessions.push({id:kind+':'+entry.name,title:prefix+first.text.replace(/\s+/g,' ').slice(0,96),updatedAt:info.mtimeMs,cwd});
+        const details=projects.get(entry.name);
+        const title=details?.title?.trim() || first.text.replace(/\s+/g,' ').slice(0,96);
+        sessions.push({id:kind+':'+entry.name,title:prefix+title,updatedAt:info.mtimeMs,cwd:details?.cwd || ''});
       } catch (err) {
         if (err.code!=='ENOENT') throw err;
       }
     }
   }
   return sessions.sort((a,b)=>b.updatedAt-a.updatedAt);
+}
+export function renameSummary(db,key,title) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const change=db.prepare("UPDATE conversation_summaries SET title=? WHERE conversation_id=? AND not_fully_idle=0 AND status IN ('','CASCADE_RUN_STATUS_IDLE')").run(title,key);
+    if (change.changes!==1) throw new Error('Antigravity 会话正在运行或没有可用的标题记录。');
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE name='conversations_fts'").get()) {
+      db.prepare('UPDATE conversations_fts SET title=? WHERE conversation_id=?').run(title,key);
+    }
+    const row=db.prepare('SELECT title FROM conversation_summaries WHERE conversation_id=?').get(key);
+    if (row?.title!==title) throw new Error('未能确认 Antigravity 新标题。');
+    db.exec('COMMIT');
+    return row.title;
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
+export async function rename(id,title) {
+  const {kind,key}=identify(id);
+  const path=join(root(kind),'..','conversation_summaries.db');
+  await stat(path);
+  const db=new DatabaseSync(path);
+  try {
+    db.exec('PRAGMA busy_timeout=2000');
+    return (kind==='desktop'?'桌面 · ':'')+renameSummary(db,key,title);
+  } finally { db.close(); }
 }
 export async function read(id) {
   const {kind,key}=identify(id);
@@ -260,7 +290,7 @@ async function sendTurn(id,text,onDelta,signal,model,cwd,images,effort,events) {
   if (session?.kind!=='cli') {
     const matches=new Set();
     for (const project of conversationProjects('cli').values()) {
-      if (uuid.test(project.projectId) && relative(cwd,project.cwd)==='') matches.add(project.projectId);
+      if (project.cwd && uuid.test(project.projectId) && relative(cwd,project.cwd)==='') matches.add(project.projectId);
     }
     if (matches.size===1) args.push('--project',...matches);
   }

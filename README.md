@@ -2,6 +2,9 @@
   <img src="public/relay.svg" width="84" alt="Prompt Relay">
 </p>
 <h1 align="center">Prompt Relay</h1>
+<p align="center">
+  <strong>简体中文</strong> · <a href="README.zh-TW.md">繁體中文</a> · <a href="README.en.md">English</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a>
+</p>
 <p align="center"><strong>用手机或 Mac 远程指挥 Windows 工作站上的 AI 编程助手</strong></p>
 <p align="center">一个浏览器就能接续本机会话、查看执行进度、随时补充指令。</p>
 <p align="center">
@@ -42,6 +45,12 @@ Prompt Relay 是一个自托管的远程 AI 工作台，把 **Codex、Claude Cag
 点击聊天顶部的 **额度** 或 **余额**，查看剩余用量和重置时间。在 Claude Cage 的额度面板点击 **刷新**，工作台会请 Cage 重新查询默认账号的用量。
 
 在输入框上方选择模型，旁边的 **推理强度** 会随模型更新。同一个浏览器会分别记住每个客户端的模型和每个模型的推理强度，重新打开后自动恢复。新建会话时可以指定项目，也可以直接点侧栏目录旁的 **＋**。
+
+### 会话名称和草稿
+
+在侧栏找到会话，点右侧的铅笔即可改名。电脑上悬停显示按钮，手机上直接点按。新名称会写回工作站，其他设备刷新列表后也能看到。正在运行的任务请等完成后再改名。
+
+写到一半可以直接切走。每条会话分别保留文字和已选附件，侧栏会标出 **草稿**。不同项目的新会话也有各自的草稿。文字可在同一标签页刷新后恢复，退出登录时清除。附件只在当前页面保留，刷新后请重新选择。
 
 ### 同时处理多个任务
 

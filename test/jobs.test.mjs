@@ -93,6 +93,8 @@ test('job survives a missing subscriber, replays progress and keeps parallel tur
   store.start(c,async()=>({id:c.id,text:'third'}));
   await setImmediate();
   assert.throws(()=>store.start(task('assigned'),run),/正在运行/);
+  assert.equal(store.running('codex','assigned'),true);
+  assert.equal(store.running('claude','assigned'),false);
   const state=store.query({...a,action:'job',includeInput:true});
   assert.equal(state.partial,'part');
   assert.equal(state.input.text,'prompt');
@@ -105,6 +107,7 @@ test('job survives a missing subscriber, replays progress and keeps parallel tur
   done.resolve();
   await setImmediate();
   assert.equal(store.query({...a,action:'job'}).result.text,'answer');
+  assert.equal(store.running('codex','assigned'),false);
   assert.equal(store.query({action:'jobs',owner:a.owner}).jobs.length,3);
 });
 test('stop is explicit and affects only its own job',async()=>{
