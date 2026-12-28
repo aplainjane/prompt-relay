@@ -93,6 +93,7 @@ let toastTimer;
 let httpsPort = 18443;
 let fullAccess = false;
 let unlocking = false;
+let restoringAccess = false;
 
 function node(tag, className, label) {
   const el = document.createElement(tag);
@@ -141,7 +142,6 @@ function drawer(open) {
 function setAccess(full) {
   fullAccess = full;
   if (!full) {
-    if (typeof relayAccess !== 'undefined') relayAccess.lock();
     accessCode.value = '';
     accessDialog.close();
   }
@@ -149,7 +149,28 @@ function setAccess(full) {
   byId('access-full').setAttribute('aria-pressed', String(full));
 }
 
-byId('access-read').onclick = () => setAccess(false);
+function syncAccess() {
+  setAccess(secureAccess && authenticated && typeof relayAccess !== 'undefined' && relayAccess.enabled(app));
+}
+async function restoreAccess() {
+  if (!secureAccess || !authenticated || !online || restoringAccess || typeof relayAccess==='undefined') return;
+  const token=generation;
+  restoringAccess=true;
+  updateControls();
+  try {
+    await relayAccess.restore();
+    if (token===generation) syncAccess();
+  } finally {
+    if (token===generation) {
+      restoringAccess=false;
+      updateControls();
+    }
+  }
+}
+byId('access-read').onclick = () => {
+  if (typeof relayAccess !== 'undefined') relayAccess.lock(app);
+  setAccess(false);
+};
 byId('access-full').onclick = () => {
   if (app === 'antigravity' || fullAccess || stream || unlocking) return;
   byId('access-insecure').hidden = secureAccess;
@@ -168,13 +189,17 @@ byId('access-form').onsubmit = async event => {
   byId('access-confirm').disabled = true;
   setMessage('access-error', '');
   const selected = project.value;
+  const client = app;
   try {
     if (typeof relayAccess === 'undefined') throw new Error('授权组件未加载，请刷新页面。');
     const result = relayAccess.unlock(accessCode.value, app);
     accessCode.value = '';
     await result;
     // Closing the dialog or changing projects invalidates a pending unlock.
-    if (!accessDialog.open || selected !== project.value || !authenticated) return setAccess(false);
+    if (!accessDialog.open || selected !== project.value || !authenticated || client!==app) {
+      relayAccess.lock(client);
+      return syncAccess();
+    }
     setAccess(true);
     accessDialog.close();
   } catch (error) {
@@ -186,7 +211,9 @@ byId('access-form').onsubmit = async event => {
     byId('access-confirm').disabled = false;
   }
 };
-window.addEventListener('pagehide', () => setAccess(false));
+window.addEventListener('pageshow', event => {
+  if (event.persisted && authenticated) status().then(restoreAccess);
+});
 
 function updateControls() {
   byId('send').hidden = Boolean(stream);
@@ -196,7 +223,7 @@ function updateControls() {
   byId('effort').disabled = Boolean(stream) || loadingProjects;
   byId('attach').disabled = Boolean(stream) || loadingFiles || !!activeSession?.readOnly;
   byId('access-read').disabled = Boolean(stream);
-  byId('access-full').disabled = Boolean(stream) || loadingProjects || reading;
+  byId('access-full').disabled = Boolean(stream) || loadingProjects || reading || restoringAccess;
   project.disabled = id !== null || Boolean(stream) || loadingProjects;
   projectFilter.disabled = false;
   byId('stop').hidden = !stream;
@@ -214,7 +241,7 @@ function resize() {
 function checkSize() {
   const excess = input.value.length - maxLength;
   setMessage('size-warning', excess > 0 ? '消息上限为 32,000 字，请删减 ' + excess + ' 字。' : '');
-  byId('send').disabled = restoringModel || excess > 0 || (!input.value.trim() && !attachments.length) || loadingFiles || reading || !online || activeSession?.readOnly ||
+  byId('send').disabled = restoringAccess || restoringModel || excess > 0 || (!input.value.trim() && !attachments.length) || loadingFiles || reading || !online || activeSession?.readOnly ||
     (id === null && (loadingProjects || !project.value));
   byId('fork').disabled = byId('send').disabled || Boolean(stream);
 }
@@ -231,6 +258,9 @@ function lock(reason = '') {
   quotaEpoch++;
   byId('quota-dialog').close();
   showQuota(null);
+  if (typeof relayAccess !== 'undefined') relayAccess.lock();
+  try { sessionStorage.removeItem('relay.client'); } catch {}
+  restoringAccess=false;
   setAccess(false);
   statusEpoch++;
   readEpoch++;
@@ -332,6 +362,7 @@ async function status() {
     if (Number.isInteger(info.httpsPort) && info.httpsPort > 0 && info.httpsPort <= 65535) httpsPort = info.httpsPort;
     if (!info.authenticated) {
       if (authenticated) lock('登录已过期，请重新登录。');
+      else if (typeof relayAccess !== 'undefined') relayAccess.lock();
       return;
     }
     const reconnect = !online && info.online;
@@ -341,6 +372,11 @@ async function status() {
       byId('gate').hidden = true;
       byId('workspace').hidden = false;
       restorePreferences();
+      try {
+        const last=sessionStorage.getItem('relay.client');
+        if (Object.hasOwn(clients,last)) app=last;
+      } catch {}
+      restoreAccess();
       selectChat(app);
       loadSessions();
       syncTasks(true);
@@ -349,6 +385,7 @@ async function status() {
         cached('models?app='+other).catch(()=>{});
       }
     } else if (reconnect) {
+      restoreAccess();
       syncTasks();
       if (stream) { stream.painted=-1; pollJob(stream); }
       loadSessions();
@@ -413,6 +450,8 @@ function clientButtons(container, active, choose) {
 
 function setClient(key) {
   app = key;
+  try { sessionStorage.setItem('relay.client',key); } catch {}
+  syncAccess();
   if (byId('model').dataset.app !== app) renderModels([]);
   byId('access').hidden = app === 'antigravity';
   const cage = app === 'claude';
@@ -950,7 +989,6 @@ function paintHistory(rows) {
 
 async function selectChat(key, row = null, extra = '', files = [], task = null) {
   const changed=app!==key;
-  if (changed) setAccess(false);
   if (!task && !runningFor(key,row?.id)) {
     try { if (stream) sessionStorage.removeItem('relay.lastJob'); } catch {}
   }
@@ -1318,8 +1356,11 @@ function failJob(j,error) {
   j.error=error.message || error.error || '任务中断';
   j.code=error.code;
   if (j.state!=='stopped') j.state='failed';
+  if (j.code==='ACCESS_DENIED') {
+    relayAccess.lock(j.app);
+    syncAccess();
+  }
   if (stream!==j) { renderTasks(); return; }
-  if (j.code==='ACCESS_DENIED') setAccess(false);
   byId('fork').hidden=!(j.code==='CODEX_BUSY' && app==='codex' && id);
   const reply=byId('messages').querySelector('.streaming');
   if (j.partial) {
@@ -1385,7 +1426,7 @@ async function sendMessage(fork) {
   let submitted=false;
   try {
     if (fullAccess) {
-      if (app==='antigravity' || !secureAccess || !relayAccess.enabled()) throw new Error('完全访问授权已过期。');
+      if (app==='antigravity' || !secureAccess || !relayAccess.enabled(app)) throw new Error('完全访问授权已过期。');
       payload.access='full';
       payload.proof=await relayAccess.sign(payload);
       if (token!==generation) return;

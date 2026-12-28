@@ -18,7 +18,7 @@
 <body>
   <main id="gate">
     <form id="login" method="post" action="/api/login">
-      <div class="brand"><img class="mark" src="/relay.svg" alt="">Relay</div>
+      <a class="brand" href="https://github.com/aplainjane/prompt-relay" target="_blank" rel="noopener noreferrer" title="在新标签页打开 GitHub 项目" aria-label="Relay 项目主页（GitHub，新标签页）"><img class="mark" src="/relay.svg" alt="">Relay</a>
       <h1 id="login-title">登录工作台</h1>
       <div id="setup-section" hidden>
         <label for="setup-key" id="setup-label">初始化码</label>
@@ -55,7 +55,7 @@
     <button id="shade" aria-label="关闭侧栏" tabindex="-1"></button>
     <aside id="sidebar" aria-label="会话侧栏">
       <div class="side-head">
-        <div class="brand"><img class="mark" src="/relay.svg" alt="">Relay</div>
+        <a class="brand" href="https://github.com/aplainjane/prompt-relay" target="_blank" rel="noopener noreferrer" title="在新标签页打开 GitHub 项目" aria-label="Relay 项目主页（GitHub，新标签页）"><img class="mark" src="/relay.svg" alt="">Relay</a>
         <button id="close" class="mobile" aria-label="关闭侧栏" title="关闭侧栏"><i data-lucide="x"></i></button>
       </div>
       <nav class="clients" aria-label="切换客户端"></nav>
@@ -170,7 +170,7 @@
     </div>
     <form id="access-form" method="dialog" autocomplete="off" hidden>
       <p id="access-description">此会话中的 Codex 可在电脑上执行命令、联网并修改文件，范围不限于项目目录。</p>
-      <p>当前客户端的所有会话均生效，切换客户端、刷新页面或退出后失效。</p>
+      <p>当前标签页内，该客户端的所有会话均生效。刷新或切换客户端会保留授权。切回只读或退出登录即可取消。</p>
       <label for="access-code">工作台登录密码</label>
       <div class="field">
         <i data-lucide="key-round"></i>

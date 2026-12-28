@@ -57,6 +57,6 @@ Prompt Relay 把 **Codex、Claude Cage 和 Antigravity** 放进同一个网页�
 2. 在工作站打开 [本机入口](http://127.0.0.1:18444/)，使用一次性初始化码设置账号和密码。旧版用户用原访问密码完成升级。
 3. 在手机或 Mac 上打开[服务器入口](docs/deployment.md#访问)，用同一账号登录，看到“已连接”即可开始。
 
-这是面向个人的自托管工具。建议使用可信 HTTPS 连接，HTTP 入口仅适合可信局域网。Codex 和 Claude Cage 默认只读。点击[完全访问](docs/deployment.md#完全访问)并再次输入登录密码后，就能让它们在工作站上执行命令和修改文件。
+这是面向个人的自托管工具。建议使用可信 HTTPS 连接，HTTP 入口仅适合可信局域网。Codex 和 Claude Cage 默认只读。点击[完全访问](docs/deployment.md#完全访问)并再次输入登录密码后，就能让它们在工作站上执行命令和修改文件。两个客户端分别授权，在同一标签页刷新或切换会话后保持有效。
 
 [部署与账号管理](docs/deployment.md) · [附件保存位置](docs/deployment.md#模型和附件) · [会话接续说明](docs/deployment.md#项目与续聊)

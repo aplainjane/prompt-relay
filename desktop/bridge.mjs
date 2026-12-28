@@ -78,7 +78,7 @@ async function respond(message, delta, signal) {
   const {app,action,text,access = 'read'} = message;
   const client = apps.get(app);
   if (!client) throw new Error('客户端无效');
-  if (action === 'ticket') return guard.ticket(message.scope);
+  if (action === 'ticket') return guard.ticket(message.scope,message.proof);
   if (action === 'unlock') return guard.unlock(message.scope,app);
   if (access === 'full') guard.verify(message);
   else if (access !== 'read' || message.proof != null) throw new Error('权限参数无效。');

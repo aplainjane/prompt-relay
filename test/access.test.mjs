@@ -13,19 +13,26 @@ function setup() {
   const code = randomBytes(12).toString('hex');
   const scope = randomBytes(16).toString('hex');
   const guard = accessGuard();
-  const api = runInNewContext(browser + '\nrelayAccess;', {
-    window: { isSecureContext: true }, crypto, TextEncoder,
-    request(action, data) {
-      if (action === 'ticket') return guard.ticket(scope);
+  const stored = new Map();
+  const reload = (login = scope, sendTicket = proof => guard.ticket(login, proof)) => runInNewContext(browser + '\nrelayAccess;', {
+    window: { isSecureContext: true }, crypto, TextEncoder, AbortSignal,
+    sessionStorage: {
+      getItem: key => stored.get(key),
+      setItem: (key, value) => stored.set(key, value),
+      removeItem: key => stored.delete(key),
+    },
+    async request(action, data) {
+      if (action === 'ticket') return sendTicket(data.proof);
       assert.equal(action, 'unlock');
       if (data.password !== code) throw Object.assign(new Error('wrong password'),denied);
-      return guard.unlock(scope,data.app);
+      return guard.unlock(login,data.app);
     },
   });
+  const api = reload();
   const sign = async (params = payload) => ({
     ...params, action: 'send', scope, proof: await api.sign(params),
   });
-  return { api, guard, sign, code, scope };
+  return { api, guard, sign, code, scope, reload, stored };
 }
 
 test('a valid signature is single-use and the browser forgets locked keys', async () => {
@@ -63,14 +70,82 @@ test('expired tickets are rejected', async t => {
   assert.throws(() => guard.verify(msg), denied);
 });
 
-test('a new Claude grant replaces the Codex grant and cannot sign for another client',async () => {
-  const {api,guard,sign,code,scope}=setup();
+test('client grants survive a reload independently and read-only revokes just one',async () => {
+  const {api,guard,sign,code,scope,reload,stored}=setup();
   assert.throws(()=>guard.unlock(scope,'antigravity'),denied);
   await api.unlock(code,'codex');
   const previous=await sign();
+  await assert.rejects(api.sign({...payload,app:'claude'}));
   await api.unlock(code,'claude');
-  assert.throws(()=>guard.verify(previous),denied);
-  const other=await sign();
-  assert.throws(()=>guard.verify(other),denied);
-  guard.verify(await sign({...payload,app:'claude'}));
+  guard.verify(previous);
+  const tab=reload();
+  await tab.restore();
+  for (const app of ['codex','claude']) {
+    const params={...payload,app,id:'another-thread',projectId:undefined};
+    guard.verify({...params,action:'send',scope,proof:await tab.sign(params)});
+  }
+  const resume=stored.get('relay.access.v1.codex');
+  const pending=await sign();
+  await tab.lock('codex');
+  assert.throws(()=>guard.verify(pending),denied);
+  assert.throws(()=>guard.ticket(scope,{app:'codex',resume}),denied);
+  const next=reload();
+  await next.restore();
+  assert.equal(next.enabled('codex'),false);
+  assert.equal(next.enabled('claude'),true);
+  next.lock();
+  assert.equal(stored.size,0);
+  assert.equal(next.enabled(),false);
+});
+
+test('only a temporary token is stored and it is bound to login and client',async () => {
+  const {api,guard,code,scope,reload,stored}=setup();
+  await api.unlock(code,'codex');
+  const [resume]=stored.values();
+  const {key}=guard.ticket(scope,{app:'codex',resume});
+  assert.deepEqual([...stored.values()],[resume]);
+  assert.match(resume,/^[a-f0-9]{64}$/);
+  assert.notEqual(resume,key);
+  assert(!resume.includes(code));
+  const other=randomBytes(16).toString('hex');
+  guard.unlock(other,'codex');
+  guard.unlock(scope,'claude');
+  assert.throws(()=>guard.ticket(scope,{app:'claude',resume}),denied);
+  assert.throws(()=>guard.ticket(scope,{app:'codex',resume:key}),denied);
+  assert.throws(()=>guard.ticket(scope,{app:'codex',revoke:true}),denied);
+  const tab=reload(other);
+  await tab.restore();
+  assert.equal(tab.enabled(),false);
+  assert.equal(stored.size,0);
+});
+
+test('expired grants cannot be resumed or used to issue tickets',async t => {
+  const {api,guard,code,scope,reload,stored}=setup();
+  await api.unlock(code,'codex');
+  const future=Date.now()+12*3600000+1;
+  t.mock.method(Date,'now',()=>future);
+  const tab=reload();
+  await tab.restore();
+  assert.equal(tab.enabled(),false);
+  assert.equal(stored.size,0);
+  assert.throws(()=>guard.ticket(scope,{app:'codex'}),denied);
+});
+
+test('restore can retry after disconnection and cannot undo a read-only click',async () => {
+  const {api,guard,code,scope,reload,stored}=setup();
+  await api.unlock(code,'codex');
+  const offline=reload(scope,()=>{throw new Error('offline')});
+  await offline.restore();
+  assert.equal(offline.enabled(),false);
+  assert.equal(stored.size,1);
+  const tab=reload();
+  await tab.restore();
+  assert.equal(tab.enabled('codex'),true);
+  const loading=reload();
+  const restore=loading.restore();
+  await loading.lock('codex');
+  await restore;
+  assert.equal(loading.enabled(),false);
+  assert.equal(stored.size,0);
+  assert.throws(()=>guard.ticket(scope,{app:'codex'}),denied);
 });
