@@ -43,7 +43,7 @@ Prompt Relay 把 **Codex、Claude Cage 和 Antigravity** 放进同一个网页�
 
 准备一台安装了所需客户端的 Windows 工作站，以及一台自己信任的 Linux 服务器。工作站主动连接服务器，浏览器从服务器打开工作台。
 
-1. 按[部署指南](docs/deployment.md#新部署)启动网页服务，配置 [Windows 登录自启动](docs/deployment.md#windows-登录自启动)。内网可以[仅使用 HTTPS 443](docs/deployment.md#仅使用-https-443)。具备公网验证条件时，可[申请受信任的 IP 证书](docs/deployment.md#申请公网-ip-证书)。
+1. 按[部署指南](docs/deployment.md#新部署)启动网页服务，配置 [Windows 登录自启动](docs/deployment.md#windows-登录自启动)。内网可以用 [DuckDNS 申请 HTTPS 证书](docs/deployment.md#duckdns-域名证书)，保留自己的访问端口。具备公网验证条件时，也可[申请 IP 证书](docs/deployment.md#申请公网-ip-证书)。
 2. 在工作站打开 [本机入口](http://127.0.0.1:18444/)，使用一次性初始化码设置账号和密码。旧版用户用原访问密码完成升级。
 3. 在手机或 Mac 上打开[服务器入口](docs/deployment.md#访问)，用同一账号登录，看到“已连接”即可开始。
 

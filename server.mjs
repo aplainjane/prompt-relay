@@ -1,8 +1,9 @@
 import { createServer as httpsServer } from 'node:https';
+import { createSecureContext } from 'node:tls';
 import { createServer as httpServer } from 'node:http';
 import { BlockList, createServer as socketServer, isIPv4 } from 'node:net';
 import { createInterface } from 'node:readline';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, X509Certificate } from 'node:crypto';
 import { accountStore } from './auth.mjs';
 import { challenge, openRequest } from './lan.mjs';
 import { readFileSync, unlinkSync, existsSync, lstatSync } from 'node:fs';
@@ -17,6 +18,11 @@ const port = Number(process.env.RELAY_PORT || 18443);
 const httpPort = Number(process.env.RELAY_HTTP_PORT || 18444);
 const origin = new URL('https://' + host + ':' + port).origin;
 const lanOrigin = new URL('http://' + host + ':' + httpPort).origin;
+const domain = process.env.RELAY_DOMAIN?.toLowerCase();
+if (domain && (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.duckdns\.org$/.test(domain) || domain === host)) {
+  throw new Error('Set RELAY_DOMAIN to the DuckDNS hostname without protocol or port');
+}
+const domainOrigin = domain && new URL('https://' + domain + ':' + port).origin;
 const networks = process.env.RELAY_ALLOWED_IPV4?.trim();
 const allowedSources = new BlockList();
 if (networks) {
@@ -153,8 +159,10 @@ async function handle(req,res) {
   const ip = req.socket.remoteAddress;
   if (networks && (!isIPv4(ip) || !allowedSources.check(ip))) return fail(res,403,'请从允许的网络访问。');
   const lan = !req.socket.encrypted;
-  const expectedOrigin = lan ? lanOrigin : origin;
-  if (req.headers.host !== new URL(expectedOrigin).host && req.headers.host !== host+':'+(lan?httpPort:port)) {
+  const usingDomain = !lan && domain && req.socket.servername && req.socket.servername.toLowerCase() === domain;
+  const expectedOrigin = lan ? lanOrigin : usingDomain ? domainOrigin : origin;
+  const expectedHost = usingDomain ? domain : host;
+  if (req.headers.host !== new URL(expectedOrigin).host && req.headers.host !== expectedHost+':'+(lan?httpPort:port)) {
     return fail(res,403,'访问受限。');
   }
   let method=req.method;
@@ -272,18 +280,32 @@ async function handle(req,res) {
   notify({key,action,app,id,projectId,fork,access,proof:body.proof,scope:lan?undefined:session.scope,
     text:body.text,model,effort,files});
 }
-function tlsOptions() {
-  const dir = existsSync('private/public-tls') ? 'private/public-tls' : 'private';
+function tlsOptions(dir = existsSync('private/public-tls') ? 'private/public-tls' : 'private') {
   return { key:readFileSync(dir+'/key.pem'), cert:readFileSync(dir+'/cert.pem'), minVersion:'TLSv1.2' };
 }
+function loadDomainContext() {
+  if (!domain || !existsSync('private/domain-tls')) return null;
+  const options = tlsOptions('private/domain-tls');
+  const leaf = new X509Certificate(options.cert);
+  if (!leaf.checkHost(domain)) throw new Error('Certificate does not match RELAY_DOMAIN');
+  return createSecureContext(options);
+}
+let domainContext = loadDomainContext();
 const server = httpsServer({
   ...tlsOptions(),
+  SNICallback(name, done) {
+    // IP-only clients, including the desktop proxy, keep the original TLS context.
+    if (domain && name.toLowerCase() === domain && domainContext) return done(null, domainContext);
+    done(null, undefined);
+  },
   requestTimeout:20000,headersTimeout:10000
 },(req,res)=>handle(req,res).catch(()=>fail(res,500,'服务暂时不可用。')));
 server.listen(port,'0.0.0.0');
 process.on('SIGHUP', () => {
   try {
+    const next = loadDomainContext();
     server.setSecureContext(tlsOptions());
+    domainContext = next;
     console.log('TLS certificate reloaded');
   } catch {
     console.error('TLS reload failed. Keeping the previous certificate.');

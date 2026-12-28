@@ -33,6 +33,57 @@ Get-ScheduledTask -TaskName 'Prompt Relay Desktop'
 
 脚本默认保留同名任务。移动项目目录或更换 Node.js 路径后，用 `.\desktop\install-startup.ps1 -Replace` 更新定义，再按[日常使用](#日常使用)中的命令重启任务。加 `-WhatIf` 可先预览。仅取消自启动可用 `Disable-ScheduledTask -TaskName 'Prompt Relay Desktop'`。
 
+## DuckDNS 域名证书
+
+如果工作台在校园网或家庭网络里，可以给原来的 IP 入口增加一个浏览器信任的域名入口。两者共享同一个 HTTPS 端口。申请和续期通过 DNS TXT 记录验证，无需开放公网入站端口。域名不会改变你的路由、防火墙和来源地址限制。
+
+1. 在 [DuckDNS](https://www.duckdns.org/) 创建子域名，A 记录填写服务器的 IPv4 地址。检查是否有过时的 AAAA 记录。请勿在域名中填写端口。申请前请阅读 [Let’s Encrypt 订户协议](https://letsencrypt.org/repository/)，确认接受协议和公开证书透明度记录。DuckDNS 在子域之间共享 TXT 记录，验证期间请避免同时使用该记录。
+2. 在已部署的 Linux 工作台 `.env` 中增加 `RELAY_DOMAIN=example.duckdns.org`，替换为自己的域名。保留 `RELAY_HOST`、原 IP 证书和 Windows 配置。若只需 HTTPS，设置 `RELAY_HTTP_PORT=0`。IP 和域名需要分别登录。
+3. 在已配置连接器和 SSH 的 Windows 项目目录运行下面的脚本。把 DuckDNS 控制台中的令牌粘贴到本机窗口，核对目标服务器和目录，点击 **Save via SSH**。令牌可以管理账号下的所有域名，切勿发给他人。
+
+```powershell
+.\desktop\set-duckdns-token.ps1 -Domain example.duckdns.org
+```
+
+也可在 Linux 项目目录直接保存，输入时不会回显。令牌文件和 ACME 客户端的账号数据都在 `private/` 中，须妥善保护。
+
+```bash
+umask 077
+mkdir -p private
+read -rsp 'DuckDNS token ' token
+printf '%s' "$token" > private/duckdns-token
+unset token
+chmod 600 private/duckdns-token
+```
+
+4. 在 Linux 项目目录执行以下命令。需要 Docker、Node.js、Bash、OpenSSL、curl 和 flock。测试签发和正式签发各会等待约 75 秒让 TXT 记录生效。测试证书不会用于工作台。
+
+```bash
+bash https.sh check duckdns
+bash https.sh test duckdns
+bash https.sh issue duckdns
+systemctl --user restart prompt-relay.service
+domain=$(node --env-file=.env -p 'process.env.RELAY_DOMAIN')
+port=$(node --env-file=.env -p 'process.env.RELAY_PORT || 18443')
+curl -fsS "https://$domain:$port/api/status"
+```
+
+5. 打开 `https://example.duckdns.org:18443/`，替换域名和实际端口。服务按浏览器请求的主机名选择证书，域名使用 `private/domain-tls` 中的证书，直接访问 IP 仍使用原证书。切换域名后需要用已有账号登录。
+
+6. 在服务器项目目录启用独立的续期定时器。每天检查两次，在域名证书剩余约 20 天时尝试续期。续期后会热加载新证书。
+
+```bash
+units="$HOME/.config/systemd/user"
+mkdir -p "$units"
+sed -e "s|^WorkingDirectory=.*|WorkingDirectory=$PWD|" -e 's/renew$/renew duckdns/' -e 's/IP certificate/DuckDNS certificate/' prompt-relay-cert.service.example > "$units/prompt-relay-duckdns.service"
+sed -e 's/prompt-relay-cert.service/prompt-relay-duckdns.service/' -e 's/IP certificate/DuckDNS certificate/' prompt-relay-cert.timer.example > "$units/prompt-relay-duckdns.timer"
+systemctl --user daemon-reload
+systemctl --user enable --now prompt-relay-duckdns.timer
+systemctl --user start prompt-relay-duckdns.service
+systemctl --user list-timers prompt-relay-duckdns.timer
+loginctl enable-linger "$USER"
+```
+
 ## 仅使用 HTTPS 443
 
 只希望设备通过 `https://<服务器 IPv4>/` 访问时，可在 Linux 和 Windows 的 `.env` 中都设置以下两项。
@@ -59,7 +110,7 @@ docker port prompt-relay-https
 
 确保 Docker 随系统启动。服务由 systemd 管理，以部署账号的 UID 运行容器，异常退出后约 10 秒重启。Windows 端也要重启连接器。本机代理仅监听 `127.0.0.1`。离线服务器已有兼容 glibc 的可信镜像和独立的 `/usr/bin/node` 时，可将镜像 ID 保存到 `private/relay-base-image` 并跳过拉取，将在容器中只读挂载主机的 Node。
 
-**证书选择**　下方公网 IP 申请脚本需要独占 443，不能与此单端口模式同时运行。只在内网使用时，可选择私有 CA 并在每台设备上验证、安装其公开证书。已有域名时也可用 DNS-01 验证域名，通过内部 DNS 将域名解析到服务器，使用匹配的 HTTPS 域名入口。这样签发机构无需从公网连接工作台。域名方案需另行配置反向代理和主机名校验。
+**证书选择**　下方公网 IP 申请脚本需要独占 443，不能与此单端口模式同时运行。可选择上面的 [DuckDNS 方案](#duckdns-域名证书)，或在每台设备上验证、安装私有 CA 的公开证书。
 
 ## 申请公网 IP 证书
 
