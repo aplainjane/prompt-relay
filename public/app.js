@@ -238,7 +238,6 @@ function lock(reason = '') {
   generation++;
   for (const map of [jobs,tabState,histories,cache,pending]) map.clear();
   renderTasks();
-  showSteps([]);
   stream = null;
   reading = false;
   loadingProjects = false;
@@ -868,7 +867,7 @@ function renderReply(content, text, files = []) {
   }
 }
 
-function message(role, text, files = []) {
+function message(role, text, files = [], steps) {
   const user = role === 'user';
   const article = node('article', user ? 'user' : 'assistant');
   if (!user) {
@@ -890,6 +889,7 @@ function message(role, text, files = []) {
     if (!text && name === 'copy') button.hidden = true;
     actions.append(button);
   }
+  if (steps?.length && !user) showSteps(article,steps);
   if (!user) article.append(content);
   if (files.length) {
     const list = node('div', 'sent-files');
@@ -907,7 +907,7 @@ function olderMessages() {
   const end = firstRow;
   firstRow = Math.max(0, end - pageSize);
   const fragment = document.createDocumentFragment();
-  for (const row of historyRows.slice(firstRow, end)) fragment.append(message(row.role, row.text, row.files));
+  for (const row of historyRows.slice(firstRow, end)) fragment.append(message(row.role, row.text, row.files, row.steps));
   box.prepend(fragment);
   if (end < historyRows.length) chat.scrollTop += chat.scrollHeight - prevHeight;
 }
@@ -978,7 +978,6 @@ async function selectChat(key, row = null, extra = '', files = [], task = null) 
   renderProjects();
   renderList();
   renderTasks();
-  showSteps(stream?.steps || (stream ? [stream.stage || '正在连接客户端'] : []));
   byId('title').textContent=row?.title || stream?.title || (id?'未命名会话':'新会话');
   byId('fork').hidden=true;
   setMessage('warning',stream?'':row?.note || '');
@@ -1114,7 +1113,7 @@ function renderTasks() {
   const signature=JSON.stringify(visible.map(j=>[j.job,j.state,j===stream]));
   if (signature===bar.dataset.signature) return;
   bar.dataset.signature=signature;
-  bar.hidden=!visible.length;
+  bar.hidden=!visible.length || (visible.length===1 && visible[0]===stream);
   bar.replaceChildren();
   for (const j of visible) {
     const button=node('button','task '+j.state);
@@ -1126,11 +1125,45 @@ function renderTasks() {
   }
 }
 
-function showSteps(steps) {
-  const box=byId('activity');
-  box.hidden=!steps.length;
-  box.querySelector('summary').textContent=steps.at(-1) || '';
-  box.querySelector('ol').replaceChildren(...steps.map(s=>node('li','',s)));
+// Progress stays with its turn. Only the newest steps are visible while streaming.
+function showSteps(reply, steps, state='done') {
+  if (!reply || !steps?.length) return;
+  let box=reply.querySelector('.activity');
+  if (!box) {
+    box=node('div','activity');
+    const toggle=node('button','activity-toggle');
+    toggle.type='button';
+    toggle.setAttribute('aria-expanded','false');
+    toggle.onclick=()=>{
+      const open=toggle.getAttribute('aria-expanded')==='true';
+      toggle.setAttribute('aria-expanded',String(!open));
+    };
+    const list=node('ol');
+    list.setAttribute('aria-label','执行进度');
+    box.append(toggle,list);
+    reply.querySelector('.byline').after(box);
+  }
+  const running=state==='running';
+  const rows=[];
+  for (const step of steps) {
+    // Replace an in-progress entry with its outcome instead of showing the same command twice.
+    if (/ · (完成|失败)$/.test(step) && rows.at(-1)===step.replace(/ · (完成|失败)$/,' · 进行中')) rows.pop();
+    rows.push(step);
+  }
+  const toggle=box.querySelector('button');
+  const list=box.querySelector('ol');
+  toggle.hidden=running && rows.length<=3;
+  toggle.textContent=(running?'执行中':states[state])+' · '+rows.length+' 条进度';
+  const signature=JSON.stringify(rows);
+  if (list.dataset.signature===signature) return;
+  list.dataset.signature=signature;
+  list.replaceChildren(...rows.map(s=>node('li','',s)));
+}
+
+function connectionStep(text) {
+  const follow=nearBottom();
+  showSteps(byId('messages').querySelector('.streaming'),[...(stream?.steps || []),text],'running');
+  if (follow) latest();
 }
 
 function openJob(j) {
@@ -1150,6 +1183,7 @@ function mountJob(j) {
   box.querySelector('.hint')?.remove();
   const reply=message('assistant','');
   reply.classList.add('streaming');
+  showSteps(reply,j.steps || [j.stage || (j.sending?'正在提交任务…':'正在连接客户端')],'running');
   reply.querySelector('.actions').hidden=true;
   renderReply(reply.querySelector('.text'),j.partial || '');
   box.append(message('user',j.input?.text || j.title,j.input?.files),reply);
@@ -1219,13 +1253,12 @@ async function pollJob(j) {
     Object.assign(j,data,{painted:data.version});
     const follow=nearBottom();
     const box=byId('messages');
-    if (first) {
-      paintHistory(historyRows);
-      mountJob(j);
-    }
-    showSteps(j.steps);
     const reply=box.querySelector('.streaming');
+    if (first && j.input) {
+      reply.previousElementSibling?.replaceWith(message('user',j.input.text,j.input.files));
+    }
     if (data.state==='running') {
+      showSteps(reply,j.steps,'running');
       renderReply(reply.querySelector('.text'),data.partial);
       if (follow) latest();
     } else if (data.state==='done') finishJob(j,reply,follow);
@@ -1233,7 +1266,7 @@ async function pollJob(j) {
   } catch(error) {
     if (token!==generation || j!==stream) return;
     if (error.status===502 && online && error.message.includes('任务记录')) failJob(j,error);
-    else if (!online) showSteps(['连接中断，正在重连…']);
+    else if (!online) connectionStep('连接中断，正在重连…');
   } finally { j.polling=false; }
 }
 
@@ -1256,12 +1289,11 @@ function finishJob(j,reply,follow) {
   activeSession={...activeSession,id,title,projectId:activeSession?.projectId || j.projectId};
   byId('title').textContent=title;
   if (activeSession.projectId) groupStates.set(app+':'+activeSession.projectId,true);
-  const answer=message('assistant',final.text,final.files);
+  const answer=message('assistant',final.text,final.files,j.steps);
   reply.replaceWith(answer);
-  historyRows=[...historyRows,{role:'user',...j.input},{role:'assistant',text:final.text,files:final.files}];
+  historyRows=[...historyRows,{role:'user',...j.input},{role:'assistant',text:final.text,files:final.files,steps:j.steps}];
   rememberRows(draftKey(),historyRows);
   if (follow) { latest(); followImages(answer); }
-  showSteps([...j.steps,'已完成 · '+j.steps.length+' 条进度']);
   input.value=drafts.get(draftKey()) || '';
   attachments=fileDrafts.get(draftKey()) || [];
   renderFiles();
@@ -1277,7 +1309,7 @@ function finishJob(j,reply,follow) {
       const prior=last<0?messages:messages.slice(0,last);
       const merged=[...prior,...shown.slice(-2)];
       rememberRows(draftKey(),merged);
-      paintHistory(merged);
+      if (nearBottom()) paintHistory(merged);
     }).catch(()=>{});
   }
 }
@@ -1289,13 +1321,19 @@ function failJob(j,error) {
   if (stream!==j) { renderTasks(); return; }
   if (j.code==='ACCESS_DENIED') setAccess(false);
   byId('fork').hidden=!(j.code==='CODEX_BUSY' && app==='codex' && id);
-  if (j.partial) byId('messages').querySelector('.streaming')?.replaceWith(message('assistant',j.partial));
-  else paintHistory(historyRows);
+  const reply=byId('messages').querySelector('.streaming');
+  if (j.partial) {
+    const partial=message('assistant',j.partial);
+    showSteps(partial,j.steps,j.state);
+    reply?.replaceWith(partial);
+  } else {
+    if (reply?.previousElementSibling?.matches('.user')) reply.previousElementSibling.remove();
+    reply?.remove();
+  }
   byId('empty').hidden=!!id || !!j.partial;
   input.value=j.input?.text || '';
   attachments=j.input?.files || [];
   renderFiles();
-  showSteps([]);
   setMessage('warning',j.error);
   releaseJob(j);
 }
@@ -1343,7 +1381,6 @@ async function sendMessage(fork) {
   updateControls();
   renderTasks();
   renderList();
-  showSteps(['正在提交任务…']);
   mountJob(j);
   let submitted=false;
   try {
@@ -1367,7 +1404,7 @@ async function sendMessage(fork) {
     if (token!==generation) return;
     j.sending=false;
     if (submitted && (!error.status || [503,504].includes(error.status))) {
-      if (stream===j) showSteps(['等待连接恢复，正在确认任务状态…']);
+      if (stream===j) connectionStep('等待连接恢复，正在确认任务状态…');
       return;
     }
     j.local=true;
