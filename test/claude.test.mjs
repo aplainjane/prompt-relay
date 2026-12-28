@@ -53,10 +53,16 @@ test('unregistered, ambiguous and escaping paths cannot be shared by a prompt', 
   }
 });
 
-test('only full mode enables the Cage computer server, keeping built-in tools off',()=>{
+test('only full mode enables native Claude tools and the configured MCP servers',()=>{
   const full=claudeTools('full');
-  assert.equal(full[full.indexOf('--allowedTools')+1],'mcp__computer');
-  assert.equal(full[full.indexOf('--tools')+1],'');
+  assert.equal(full.includes('--allowedTools'),false);
+  assert.equal(full[full.indexOf('--tools')+1],'default');
+  assert.equal(full[full.indexOf('--permission-mode')+1],'bypassPermissions');
+  assert.equal(full.includes('--disable-slash-commands'),false);
+  const read=claudeTools('read',true);
+  assert.equal(read[read.indexOf('--tools')+1],'');
+  assert.equal(read.includes('bypassPermissions'),false);
+  assert.equal(read.includes('--strict-mcp-config'),true);
   assert.equal(full.includes('--safe-mode'),false);
   assert.equal(full.includes('--strict-mcp-config'),false);
   assert.equal(claudeTools('read').includes('--strict-mcp-config'),true);

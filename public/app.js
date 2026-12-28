@@ -162,7 +162,7 @@ function syncAccess() {
 }
 function remindAccess() {
   if (!secureAccess || !authenticated || !online || fullAccess || restoringAccess || unlocking ||
-      app==='antigravity' || reminded.has(app) || typeof relayAccess==='undefined' ||
+      reminded.has(app) || typeof relayAccess==='undefined' ||
       !relayAccess.preferred(app) || document.querySelector('dialog[open]') ||
       (stream && stream.access!=='full')) return;
   openAccess(true);
@@ -196,7 +196,7 @@ byId('access-read').onclick = async () => {
   catch { toast('当前页面已切为只读，工作站未确认保存，请重试。'); }
 };
 function openAccess(reminder=false) {
-  if (app === 'antigravity' || fullAccess || (stream && stream.access!=='full') || unlocking) return;
+  if (fullAccess || (stream && stream.access!=='full') || unlocking) return;
   reminded.add(app);
   byId('access-reminder').hidden=byId('access-skip').hidden=!reminder;
   byId('access-reminder').textContent=clients[app].name+' 上次使用了完全访问。请再次输入工作台密码，验证前保持只读。';
@@ -213,7 +213,7 @@ byId('access-skip').onclick = byId('access-cancel').onclick = () => accessDialog
 accessDialog.onclose = () => { accessCode.value = ''; };
 byId('access-form').onsubmit = async event => {
   event.preventDefault();
-  if (!secureAccess || !accessDialog.open || app === 'antigravity' || unlocking) return;
+  if (!secureAccess || !accessDialog.open || unlocking) return;
   unlocking = true;
   byId('access-confirm').disabled = true;
   setMessage('access-error', '');
@@ -260,7 +260,7 @@ function updateControls() {
   steer.hidden=!stream;
   steer.textContent=stream?.delivering?'发送中':queue?'排队':'补发';
   steer.title=queue?'在本轮结束后自动发送':'向当前任务补发指令';
-  input.placeholder=!stream ? '给 '+clients[app].name+' 发送消息' :
+  input.placeholder=!stream ? '给 '+clients[app].name+' 发送消息，键入 / 查看指令' :
     stream.access==='full' && !fullAccess ? '请先验证完全访问' :
     queue?'本轮结束后发送…':'补充或调整当前指令…';
   checkSize();
@@ -302,6 +302,7 @@ function setOnline(value) {
 }
 
 function lock(reason = '') {
+  closeCommands();
   authenticated = false;
   quotaEpoch++;
   byId('quota-dialog').close();
@@ -450,7 +451,7 @@ async function status() {
       });
       syncTasks(true);
       for (const other of Object.keys(clients)) if (other!==app) {
-        cached('list?app='+other).catch(()=>{});
+        cached('list?app='+other).then(data=>loadCommands(other,data)).catch(()=>{});
         cached('models?app='+other).catch(()=>{});
       }
     } else if (reconnect) {
@@ -522,20 +523,18 @@ function setClient(key) {
   try { sessionStorage.setItem('relay.client',key); } catch {}
   syncAccess();
   if (byId('model').dataset.app !== app) renderModels([]);
-  byId('access').hidden = app === 'antigravity';
   const cage = app === 'claude';
   byId('access').setAttribute('aria-label', clients[app].name + ' 权限');
-  byId('access-full').title = cage ? '允许 Claude 使用 Cage 的 computer 主机工具' : '允许 Codex 执行命令、联网和修改文件';
+  byId('access-full').title = '允许 '+clients[app].name+' 使用全部可用工具';
   byId('access-title').textContent = clients[app].name + ' 完全访问';
-  byId('access-description').textContent = cage
-    ? '允许 Claude 通过 Cage 的 computer 工具在 Windows 上执行命令、读写文件和使用 SSH。请只发送可信指令。'
-    : '允许 Codex 在工作站上执行命令、联网、读写文件和使用已配置的 MCP 服务，范围不限于项目目录。';
+  byId('access-description').textContent = '将为 '+clients[app].name+' 的所有会话开启可用的内建工具和 MCP，允许直接执行命令、联网、读写文件，范围可能超出项目目录。'+
+    (cage ? 'Claude 在虚拟机中运行，也可通过 computer 操作 Windows。' : '')+'请只发送可信指令。';
   byId('workspace').dataset.app = app;
   const client = clients[app];
   byId('client').replaceChildren(icon(client.icon), client.name);
   document.querySelector('#empty .avatar').replaceChildren(icon(client.icon));
   document.querySelector('#empty h2').textContent = '与 ' + client.name + ' 开始对话';
-  input.placeholder = '给 ' + client.name + ' 发送消息';
+  input.placeholder = '给 ' + client.name + ' 发送消息，键入 / 查看指令';
   for (const el of document.querySelectorAll('#workspace .clients')) {
     clientButtons(el, app, next => {
       if (next !== app) {
@@ -687,6 +686,7 @@ function renderProjects() {
   byId('project-lock').hidden = id === null;
   project.disabled = id !== null || Boolean(stream) || loadingProjects;
   showProjectPath();
+  if (authenticated && online && project.value) loadCommands(app);
 }
 
 function updateFoldAll() {
@@ -875,6 +875,7 @@ async function loadSessions(force=false) {
   cached(catalog,force?0:240000).then(data=>{
     if (epoch!==listEpoch) return;
     if (data.models?.length || restoringModel) renderModels(data.models || []);
+    if (!slashMenu.hidden) showCommands();
     if (restoringModel && choice!==byId('model').value) toast('上次使用的模型暂不可用，已选择默认模型');
   }).catch(()=>{
     if (epoch===listEpoch && restoringModel) { renderModels([]); toast('模型列表暂不可用，已选择默认模型'); }
@@ -1170,6 +1171,7 @@ function saveDraft() {
   else fileDrafts.delete(composerKey);
 }
 function bindDraft(key) {
+  closeCommands();
   composerKey=key;
   input.value=drafts.get(key) || '';
   attachments=fileDrafts.get(key) || [];
@@ -1653,7 +1655,7 @@ async function stopJob() {
 
 async function sendMessage(fork) {
   if (stream || byId('send').disabled) return;
-  if (fork && (byId('fork').hidden || app!=='codex' || !id)) return;
+  if (fork && (app!=='codex' || !id)) return;
   const text=input.value.trim()?input.value:'请阅读并分析附件。';
   const files=attachments;
   const job=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
@@ -1682,7 +1684,7 @@ async function sendMessage(fork) {
   let submitted=false;
   try {
     if (fullAccess) {
-      if (app==='antigravity' || !secureAccess || !relayAccess.enabled(app)) throw new Error('完全访问授权已过期。');
+      if (!secureAccess || !relayAccess.enabled(app)) throw new Error('完全访问授权已过期。');
       payload.access='full';
       payload.proof=await relayAccess.sign(payload);
       if (token!==generation) return;
@@ -1742,9 +1744,193 @@ async function steerJob() {
     if (stream===j) updateControls();
   }
 }
-byId('steer').onclick = steerJob;
+byId('steer').onclick = () => { if (!submitCommand()) steerJob(); };
+const slashMenu=byId('slash-menu'), slashList=byId('slash-list');
+let selection=0, suggestions=[];
+function commandPath(client,dir) {
+  return 'commands?'+new URLSearchParams({app:client,projectId:dir});
+}
+function loadCommands(client,data=cache.get('list?app='+client)?.data,force=false) {
+  if (!data?.commandCatalog || !authenticated || !online) return;
+  const dir=client===app ? project.value : data.projects?.find(p=>p.default)?.id;
+  if (!dir || !data.projects.some(p=>p.id===dir)) return;
+  const path=commandPath(client,dir);
+  if (pending.has(path) || (!force && Date.now()-(cache.get(path)?.at || 0)<120000)) return;
+  const token=generation;
+  cached(path,force?0:120000).catch(()=>{
+    if (token===generation && client===app && dir===project.value && !slashMenu.hidden) toast('客户端指令暂时不可用，请刷新重试');
+  }).finally(()=>{
+    if (token===generation && client===app && dir===project.value && !slashMenu.hidden) showCommands();
+  });
+}
+function closeCommands() {
+  slashMenu.hidden=true;
+  slashList.replaceChildren();
+  input.removeAttribute('aria-activedescendant');
+  suggestions=[];
+  selection=0;
+}
+function replaceCommand(text='') {
+  closeCommands();
+  input.value=text;
+  input.setSelectionRange(text.length,text.length);
+  editRevision++;
+  resize();
+  saveDraft();
+  input.focus({preventScroll:true});
+}
+function commandRows() {
+  const rows=[];
+  const add=(name,description,run)=>rows.push({name,description,run});
+  const submenu=name=>()=>replaceAndOpen('/'+name+' ');
+  if (!stream) {
+    add('model','切换模型',submenu('model'));
+    if (!byId('effort-control').hidden) add('effort','调整推理强度',submenu('effort'));
+    add('permissions','选择访问权限',submenu('permissions'));
+  }
+  add(app==='codex'?'status':'usage','查看剩余额度和重置时间',()=>byId('quota').click());
+  if (stream) add('stop','停止当前任务',stopJob);
+  add(app==='codex'?'new':'clear','新建会话，保留原对话',()=>byId('new').click());
+  add('resume','搜索项目和历史会话',()=>{
+    if (innerWidth<=760) drawer(true);
+    byId('search').focus();
+  });
+  if (id && !stream) {
+    add('rename','修改受控机上的会话名',arg=>{
+      openRename(activeSession);
+      if (arg) renameTitle.value=arg.slice(0,100);
+    });
+    if (app==='codex') add('fork','在分支中发送新消息',()=>replaceCommand('/fork '));
+  }
+  if (historyRows.some(r=>r.role==='assistant' && r.text)) {
+    add('copy','复制最近一条回复',()=>copy(historyRows.findLast(r=>r.role==='assistant' && r.text).text));
+  }
+  const names=new Set(rows.map(r=>r.name));
+  if (!stream) {
+    const remote=cache.get(commandPath(app,project.value))?.data.commands || [];
+    if (remote.some(c=>c.skill)) add('skills','浏览当前项目可用的技能',submenu('skills'));
+    for (const row of remote) {
+      if (names.has(row.name) || ['help','skills','fork'].includes(row.name) || (!id && row.name==='compact')) continue;
+      rows.push(row);
+    }
+  }
+  add('help','浏览快捷指令',()=>replaceAndOpen('/'));
+  return rows;
+}
+function replaceAndOpen(value) {
+  replaceCommand(value);
+  showCommands();
+}
+function subcommands(name) {
+  if (name==='skills') return commandRows().filter(c=>c.skill);
+  if (name==='permissions') {
+    return ['read','full'].map(mode=>({name:mode,description:(mode==='read'?'只读':'完全访问')+
+      (fullAccess===(mode==='full')?' · 当前':''),run:()=>byId('access-'+mode).click()}));
+  }
+  if (name!=='model' && name!=='effort') return [];
+  const select=byId(name);
+  return [...select.options].map(option=>({name:option.value,label:option.text,
+    description:(option.selected?'当前 · ':'')+option.value,run:()=>{
+      select.value=option.value;
+      select.dispatchEvent(new Event('change'));
+      toast('已选择 '+option.text);
+    }}));
+}
+function matchCommand(name) {
+  if (name==='usage' || name==='quota' || name==='status') return app==='codex'?'status':'usage';
+  if (['clear','new','reset'].includes(name)) return app==='codex'?'new':'clear';
+  return name;
+}
+function highlightCommand(index) {
+  if (!suggestions.length) return;
+  slashList.children[selection]?.setAttribute('aria-selected','false');
+  selection=(index+suggestions.length)%suggestions.length;
+  const el=slashList.children[selection];
+  el.setAttribute('aria-selected','true');
+  input.setAttribute('aria-activedescendant',el.id);
+  el.scrollIntoView({block:'nearest'});
+}
+function chooseCommand(row,arg='') {
+  if (!row) return;
+  if (row.run) {
+    replaceCommand();
+    row.run(arg);
+  } else {
+    const prefix=row.skill && app==='codex'?'$':'/';
+    replaceCommand(prefix+row.name+' '+arg);
+    if (row.full && !fullAccess) toast('使用此技能需要先验证完全访问');
+  }
+}
+function showCommands() {
+  const match=/^\/(?:(model|effort|permissions|skills) +)?([^\s/]*)$/i.exec(input.value);
+  if (!match || !composerKey || !authenticated || input.readOnly) return closeCommands();
+  const group=match[1]?.toLowerCase();
+  if (stream && group) return closeCommands();
+  const q=match[2].toLowerCase(), prev=suggestions[selection]?.name;
+  const rows=group ? subcommands(group) : commandRows();
+  const rank=row=>row.name===q ? 0 : row.name.startsWith(q)?1 : row.name.includes(q)?2:3;
+  suggestions=rows.filter(r=>!q || rank(r)<3 || ((r.label || '')+' '+(r.description || '')).toLowerCase().includes(q))
+    .sort((a,b)=>rank(a)-rank(b));
+  const path=commandPath(app,project.value);
+  const loading=!stream && pending.has(path);
+  if (!suggestions.length && !loading) return closeCommands();
+  const header=clients[app].name+'  ·  '+(group ? '/'+group : '快捷指令');
+  byId('slash-caption').textContent=header+(loading?'  ·  正在载入…':'  ·  '+suggestions.length);
+  slashMenu.hidden=false;
+  slashList.replaceChildren(...suggestions.map((row,i)=>{
+    const btn=node('button');
+    btn.type='button';
+    btn.id='slash-'+i;
+    btn.tabIndex=-1;
+    btn.setAttribute('role','option');
+    btn.title=row.description || '';
+    btn.append(node('strong','',row.label || (group && group!=='skills'?'':'/')+row.name),
+      node('span','',row.description || ''));
+    if (row.skill) btn.append(node('small','',row.full?'完全访问':'Skill'));
+    btn.onmousedown=e=>e.preventDefault();
+    btn.onclick=()=>chooseCommand(row);
+    return btn;
+  }));
+  positionCommands();
+  highlightCommand(Math.max(0,suggestions.findIndex(r=>r.name===prev)));
+}
+function positionCommands() {
+  if (slashMenu.hidden) return;
+  const space=byId('compose').getBoundingClientRect().top-(window.visualViewport?.offsetTop || 0)-62;
+  slashList.style.setProperty('--slash-height',Math.max(75,space)+'px');
+}
+window.visualViewport?.addEventListener('resize',positionCommands);
+document.addEventListener('pointerdown',e=>{
+  if (!slashMenu.hidden && e.target!==input && !slashMenu.contains(e.target)) closeCommands();
+});
+function submitCommand() {
+  if (input.value.trim()==='/') { replaceAndOpen('/'); return true; }
+  const match=/^\/([\w:-]+)(?:\s+([\s\S]*))?$/.exec(input.value);
+  if (!match) return false;
+  const name=matchCommand(match[1]), arg=match[2]?.trim() || '';
+  const row=commandRows().find(c=>c.name===name);
+  if (!row) {
+    if (pending.has(commandPath(app,project.value))) { toast('正在加载快捷指令，请稍候'); return true; }
+    return false;
+  }
+  if (name==='fork' && arg) {
+    if (!byId('send').disabled) { replaceCommand(arg); sendMessage(true); }
+    return true;
+  }
+  if (row.run && arg && name!=='rename') {
+    const option=subcommands(name).find(c=>c.name===arg);
+    if (option) chooseCommand(option);
+    else toast('请从 /'+name+' 列表中选择');
+    return true;
+  }
+  if (row.run) { chooseCommand(row,arg); return true; }
+  if (row.full && !fullAccess) { openAccess(); return true; }
+  if (row.skill && app==='codex') chooseCommand(row,arg);
+  return false;
+}
 byId('compose').onsubmit = event => {
   event.preventDefault();
+  if (submitCommand()) return;
   if (stream) steerJob();
   else sendMessage(false);
 };
@@ -1753,11 +1939,31 @@ byId('fork').onclick = () => sendMessage(true);
 input.oninput = () => {
   editRevision++;
   resize();
+  if (input.value.startsWith('/')) loadCommands(app);
+  closeCommands();
+  showCommands();
   clearTimeout(draftTimer);
   draftTimer=setTimeout(saveDraft,150);
 };
 input.onkeydown = event => {
-  if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+  if (event.isComposing || event.keyCode===229) return;
+  if (!slashMenu.hidden && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
+    if (event.key==='Escape') {event.preventDefault(); closeCommands(); return;}
+    if (['ArrowDown','ArrowUp'].includes(event.key)) {
+      event.preventDefault();
+      highlightCommand(selection+(event.key==='ArrowDown'?1:-1));
+      return;
+    }
+    if (event.key==='Tab' || (event.key==='Enter' && !matchMedia('(pointer: coarse)').matches)) {
+      event.preventDefault();
+      const row=suggestions[selection];
+      if (!row) return;
+      if (event.key==='Enter' && !row.run && input.value==='/'+row.name) byId('compose').requestSubmit();
+      else chooseCommand(row);
+      return;
+    }
+  }
+  if (event.key !== 'Enter' || event.shiftKey) return;
   if (matchMedia('(pointer: coarse)').matches && !event.ctrlKey && !event.metaKey) return;
   event.preventDefault();
   byId('compose').requestSubmit();
@@ -1768,6 +1974,7 @@ project.onchange = () => {
   editRevision++;
   projectChoices.set(app, project.value);
   switchProjectDraft();
+  loadCommands(app);
   showProjectPath();
   checkSize();
 };
@@ -1794,6 +2001,7 @@ byId('refresh').onclick = async () => {
   await status();
   if (!authenticated || stream || !online) return;
   histories.delete(draftKey());
+  loadCommands(app,undefined,true);
   loadSessions(true);
   if (id) selectChat(app, { ...activeSession, id, title: byId('title').textContent });
 };

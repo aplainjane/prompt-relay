@@ -1,4 +1,5 @@
 import { codexQuota, gatewayUsage } from './quota.mjs';
+import { codexCommands, slash } from './commands.mjs';
 import { codexOutputs } from './replies.mjs';
 import { spawn } from 'node:child_process';
 import { existsSync, readdirSync, statSync } from 'node:fs';
@@ -9,9 +10,8 @@ const disabled = ['apps', 'plugins', 'computer_use', 'hooks',
   'multi_agent', 'multi_agent_v2', 'skill_mcp_dependency_install'];
 const args = [
   'app-server', '--stdio', '-c', 'thread_unload_delay_secs=0',
-  ...disabled.flatMap(feature => ['--disable', feature]),
 ];
-const readArgs = [...args, '-c', 'mcp_servers={}', '-c', 'mcp_servers.node_repl.enabled=false', '-c', 'web_search="disabled"', '--disable', 'shell_tool', '--disable', 'unified_exec'];
+const readArgs = [...args, ...disabled.flatMap(feature => ['--disable', feature]), '-c', 'mcp_servers={}', '-c', 'mcp_servers.node_repl.enabled=false', '-c', 'web_search="disabled"', '--disable', 'shell_tool', '--disable', 'unified_exec'];
 const fullArgs = [...args, '-c', 'web_search="live"', '--enable', 'shell_tool', '--enable', 'unified_exec'];
 const filter = { currentAccountOnly: true, modelProviders: [], sourceKinds: ['cli', 'vscode', 'appServer'] };
 
@@ -31,7 +31,7 @@ function executable() {
 }
 
 // One stdio process per operation keeps turn notifications and cancellation isolated.
-async function withServer(work, signal, full = false) {
+async function withServer(work, signal, full = false, plan = false) {
   signal?.throwIfAborted();
   const workspace = process.env.RELAY_WORKSPACE;
   if (!workspace || !isAbsolute(workspace)) throw new Error('请将 RELAY_WORKSPACE 设置为工作区绝对路径');
@@ -81,6 +81,9 @@ async function withServer(work, signal, full = false) {
       signal?.throwIfAborted();
       if (done) throw new Error('Codex 已退出或连接超时');
       const message = JSON.parse(value);
+      if (message.method==='turn/started' && message.params?.turn?.id) {
+        activeTurn={threadId:message.params.threadId,turnId:message.params.turn.id};
+      }
       if (!message.method && steering.has(message.id)) {
         steering.get(message.id)(message.result);
         steering.delete(message.id);
@@ -103,12 +106,13 @@ async function withServer(work, signal, full = false) {
         }
         throw new Error('Codex 请求失败：' + method);
       }
-      if (method === 'turn/start') activeTurn = { threadId: params.threadId, turnId: message.result.turn.id };
+      if (method === 'turn/start' || method==='review/start') activeTurn = { threadId: params.threadId, turnId: message.result.turn.id };
       return message.result;
     }
   }
   try {
-    await call('initialize', { clientInfo: { name: 'prompt_relay', version: '1.0' } });
+    await call('initialize', { clientInfo: { name: 'prompt_relay', version: '1.0' },
+      ...(plan && {capabilities:{experimentalApi:true}}) });
     write({ method: 'initialized' });
     return await work(call, next, workspace, steer);
   } finally {
@@ -133,6 +137,14 @@ export async function quota(signal) {
   return withServer(async call => codexQuota(await call('account/rateLimits/read',null)),signal);
 }
 
+async function skills(call,cwd) {
+  const result=await call('skills/list',{cwds:[cwd]});
+  return result.data[0]?.skills || [];
+}
+
+export async function commands(cwd,signal) {
+  return withServer(async call=>codexCommands(await skills(call,cwd)),signal);
+}
 export async function models() {
   return withServer(async call => {
     const { data } = await call('model/list', { limit: 100 });
@@ -210,6 +222,8 @@ export async function read(id) {
         if (item.type === 'agentMessage' && item.phase !== 'commentary' && item.text) {
           messages.push({ role: 'assistant', text: item.text, files:outputs.get(item) });
         }
+        if (item.type==='plan' && item.text) messages.push({role:'assistant',text:item.text});
+        if (item.type==='exitedReviewMode' && item.review) messages.push({role:'assistant',text:item.review});
       }
       if (outputs.has(turn)) messages.push({role:'assistant', text:'', files:outputs.get(turn)});
     }
@@ -224,6 +238,11 @@ function busyThread() {
 
 export async function send(id, text, onDelta, signal, model = 'default', cwd, fork = false, access = 'read', images = [], effort, events) {
   const full = access === 'full';
+  const command=slash(text);
+  const plan=command.name==='plan', review=command.name==='review', compact=command.name==='compact';
+  if (plan && !command.args) throw new Error('请在 /plan 后输入需要规划的任务。');
+  if (compact && (!id || command.args || images.length)) throw new Error('请在已有会话中单独发送 /compact。');
+  if (review && images.length) throw new Error('代码审查请与图片分开发送。');
   return withServer(async (call, next, workspace, steer) => {
     const policy = { sandbox: full ? 'danger-full-access' : 'read-only', approvalPolicy: 'never' };
     const sandboxPolicy = full ? { type: 'dangerFullAccess' } : { type: 'readOnly', networkAccess: false };
@@ -231,6 +250,12 @@ export async function send(id, text, onDelta, signal, model = 'default', cwd, fo
     if (!fork && original?.status?.type === 'active') throw busyThread();
     const target = original ? original.cwd : cwd || workspace;
     if (!target || !existsSync(target)) throw new Error('Codex 工作目录不可用，请检查项目路径。');
+    const input=[{type:'text',text:plan ? command.args : text}];
+    const skillName=/^\$([\w-]+)(?=\s|$)/.exec(text)?.[1];
+    if (skillName) {
+      const skill=(await skills(call,target)).find(s=>s.enabled && s.name===skillName);
+      if (skill) input.push({type:'skill',name:skill.name,path:skill.path});
+    }
     const result = original
       ? await call(fork ? 'thread/fork' : 'thread/resume', { ...policy, threadId: id, cwd: target, excludeTurns: true })
       : await call('thread/start', { ...policy, cwd: target });
@@ -248,19 +273,34 @@ export async function send(id, text, onDelta, signal, model = 'default', cwd, fo
       || (!full && (mcp.nextCursor || mcp.data.some(server => Object.keys(server.tools).length)))) {
       throw new Error('Codex 未进入所选权限模式，消息未发送。');
     }
-    const { turn } = await call('turn/start', {
+    let turn;
+    if (compact) {
+      events?.stage('正在压缩会话上下文');
+      await call('thread/compact/start',{threadId});
+    } else if (review) {
+      events?.stage('正在审查代码变更');
+      const target=command.args ? {type:'custom',instructions:command.args} : {type:'uncommittedChanges'};
+      ({turn}=await call('review/start',{threadId,target,delivery:'inline'}));
+    } else ({turn}=await call('turn/start', {
       threadId, model: model === 'default' ? undefined : model, effort, approvalPolicy: 'never',
-      input: [{ type: 'text', text }, ...images.map(i => ({ type: 'image', url: 'data:' + i.type + ';base64,' + i.data }))],
+      ...(plan && {collaborationMode:{mode:'plan',settings:{model:model==='default'?result.model:model,
+        reasoning_effort:effort || result.reasoningEffort || null,developer_instructions:null}}}),
+      input: [...input, ...images.map(i => ({ type: 'image', url: 'data:' + i.type + ';base64,' + i.data }))],
       sandboxPolicy,
-    });
-    events?.stage('正在处理请求');
-    events?.steer?.(steer);
+    }));
+    if (!compact && !review) {
+      events?.stage(plan?'正在制定计划':'正在处理请求');
+      events?.steer?.(steer);
+    }
     let answer = '';
     const completed = [];
     const commentary = new Set();
     while (true) {
       const { method, params } = await next();
-      if (params?.threadId !== threadId || (params.turnId ?? params.turn?.id) !== turn.id) continue;
+      if (params?.threadId !== threadId || (turn && (params.turnId ?? params.turn?.id) !== turn.id)) continue;
+      if (compact && method==='turn/started') turn=params.turn;
+      if (method==='item/completed' && params.item.type==='plan') answer=params.item.text;
+      if (method==='item/completed' && params.item.type==='exitedReviewMode') answer=params.item.review;
       if (method === 'item/started' || method === 'item/completed') {
         const item=params.item;
         const label={commandExecution:'执行命令',fileChange:'修改文件',webSearch:'搜索网页',
@@ -288,6 +328,7 @@ export async function send(id, text, onDelta, signal, model = 'default', cwd, fo
         }
         if (/quota|usage limit/i.test(params.turn.error?.message)) throw new Error('Codex 模型额度不足，请更换模型或稍后重试。');
         if (params.turn.status !== 'completed') throw new Error('Codex 未完成回复');
+        if (compact) answer='已压缩当前会话的上下文。';
         const files = codexOutputs(full ? target : null,answer,completed,undefined,threadId);
         if (!answer && !files.length) throw new Error('Codex 未完成回复');
         // Release our own writer before the next request starts another app-server.
@@ -295,5 +336,5 @@ export async function send(id, text, onDelta, signal, model = 'default', cwd, fo
         return { id: threadId, text: answer, files };
       }
     }
-  }, signal, full);
+  }, signal, full, plan);
 }

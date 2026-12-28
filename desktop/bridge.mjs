@@ -20,6 +20,7 @@ if (!remote || remote.startsWith('-') || !/^[a-zA-Z0-9@_.-]+$/.test(remote) ||
     !/^[a-zA-Z0-9_./-]+$/.test(remoteDir)) throw new Error('检查 .env 中的服务器地址与目录');
 const apps = new Map(Object.entries({codex,claude,antigravity}));
 const allowed = new Map();
+const directories=new Map();
 const busy = new Set();
 const tasks = jobStore();
 setInterval(tasks.prune,60000).unref();
@@ -69,6 +70,7 @@ async function sessions(app) {
   const result = listingData.then(({sessions, projects}) => {
     const data = catalog(app, sessions, projects);
     allowed.set(app, new Set(data.sessions.map(item => item.id)));
+    directories.set(app,data.projects);
     return data;
   }).finally(()=>listing.delete(app));
   listing.set(app,result);
@@ -102,6 +104,14 @@ async function respond(message, delta, signal) {
     } finally { busy.delete(lock); }
   }
   if (action === 'models') return {models:await models(client)};
+  if (action==='commands') {
+    const projects=directories.get(app) || (await sessions(app)).projects;
+    const cwd=selectDirectory(app,projects,message.projectId);
+    const rows=await client.commands(cwd,signal);
+    return {commands:rows.slice(0,500).map(({name,description,skill,full})=>({
+      name,description:display(description).replace(/\s+/g,' ').slice(0,180),skill:!!skill,full:!!full,
+    }))};
+  }
   if (action === 'quota') return quota(app,client,message.refresh);
   if (action === 'list') {
     const data = await sessions(app);
@@ -109,6 +119,7 @@ async function respond(message, delta, signal) {
       sessions: data.sessions.map(row => ({ ...row, title: display(row.title?.split('[Relay files ')[0]).trim().slice(0,140), note: display(row.note),
         projectLabel: display(row.projectLabel), projectPath: display(row.projectPath) })),
       projects: data.projects.map(p => ({ ...p, label: display(p.label), path: display(p.path) })),
+      commandCatalog:true,
       notice: client.notice?.(),
     };
   }

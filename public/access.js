@@ -5,7 +5,7 @@ const relayAccess = (() => {
   const tokens = new Map();
   const versions = new Map();
   const preferred = new Set();
-  const apps = ['codex','claude'];
+  const apps = ['codex','claude','antigravity'];
   const encode = text => new TextEncoder().encode(text);
   const name = app => 'relay.access.v1.' + app;
   const valid = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);

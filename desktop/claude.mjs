@@ -1,4 +1,5 @@
 import { cageQuota } from './quota.mjs';
+import { claudeCommands, slash } from './commands.mjs';
 import { replyFiles } from './replies.mjs';
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -427,12 +428,14 @@ export async function quota(signal, force = false) {
   return cageQuota(body,true);
 }
 
-export async function models() {
+async function initialize(host,signal) {
   // Initialize the CLI's control channel without creating a chat or sending a prompt.
-  const child = spawn(executable(), ['claude','--print','--safe-mode','--disable-slash-commands',
+  const mode=host ? ['--setting-sources','user,project','--settings',JSON.stringify({disableAllHooks:true,
+    env:{CLAUDE_CODE_DISABLE_CLAUDE_AI_MCP:'1'}})] : ['--safe-mode'];
+  const child = spawn(executable(), ['claude','--print',...mode,
     '--strict-mcp-config','--tools','','--permission-mode','dontAsk','--no-chrome','--no-session-persistence',
     '--input-format','stream-json','--output-format','stream-json','--verbose'],
-    { windowsHide:true, timeout:15000, stdio:['pipe','pipe','ignore'] });
+    { cwd:host,signal,windowsHide:true, timeout:15000, stdio:['pipe','pipe','ignore'] });
   const lines = createInterface({ input:child.stdout, crlfDelay:Infinity });
   child.on('error', () => lines.close());
   child.stdin.on('error', () => child.kill());
@@ -444,34 +447,44 @@ export async function models() {
       try { event = JSON.parse(line); } catch { continue; }
       const rows = event.response?.response?.models;
       if (event.type === 'control_response' && Array.isArray(rows) && rows.length) {
-        return rows.map(m => ({ id:m.value, label:m.value === 'default' ? '默认模型' : m.displayName,
-          efforts:m.supportsEffort ? m.supportedEffortLevels : [] }));
+        const commands=event.response.response.commands || [];
+        return {commands:claudeCommands(commands,host ? commands : []),
+          models:rows.map(m => ({ id:m.value, label:m.value === 'default' ? '默认模型' : m.displayName,
+            efforts:m.supportsEffort ? m.supportedEffortLevels : [] }))};
       }
     }
   } finally {
     lines.close();
     if (child.exitCode === null) child.kill();
   }
-  return ['Sonnet', 'Opus', 'Haiku', 'Fable'].map(label => ({ id: label.toLowerCase(), label: 'Claude ' + label }));
+  return {commands:[],models:['Sonnet', 'Opus', 'Haiku', 'Fable'].map(label => ({ id: label.toLowerCase(), label: 'Claude ' + label }))};
 }
 
-// Cage registers its host bridge in the Claude user profile. Safe mode excludes it.
-// Keep built-in tools off and grant only the computer MCP server on signed turns.
-export function claudeTools(access) {
-  const mode = access === 'full'
-    ? ['--setting-sources','user','--settings',JSON.stringify({
-        disableAllHooks:true, env:{CLAUDE_CODE_DISABLE_CLAUDE_AI_MCP:'1'},
-      }), '--allowedTools','mcp__computer']
-    : ['--safe-mode','--strict-mcp-config'];
-  return [...mode,'--disable-slash-commands','--tools','','--permission-mode','dontAsk',
+export async function models() { return (await initialize()).models; }
+export async function commands(cwd,signal) {
+  const {hosts}=await inventory(signal);
+  const host=hosts.get(cwd);
+  if (!host) throw new Error('请先挂载 Cage 工作目录。');
+  return (await initialize(host,signal)).commands;
+}
+
+// Only signed full-access tasks may enable native tools and configured MCP servers.
+export function claudeTools(access,command=false) {
+  if (access==='full') return ['--tools','default','--permission-mode','bypassPermissions',
+    '--settings',JSON.stringify({disableAllHooks:true}),'--permission-prompts','none'];
+  return ['--safe-mode','--strict-mcp-config',...(command?[]:['--disable-slash-commands']),'--tools','','--permission-mode','dontAsk',
     '--permission-prompts','none','--no-chrome'];
 }
 
 export async function send(id, text, onDelta, signal, model = 'default', cwd, fork, access, images = [], effort, events) {
   if (typeof text !== 'string' || !text.trim()) throw new Error('请输入消息');
   const { expected, host, options } = resolveTurn(await inventory(signal), id, cwd);
+  const {name}=slash(text);
+  const command=name && (await initialize(host,signal)).commands.find(row=>row.name===name);
+  if (command?.full && access!=='full') throw new Error('使用 Claude 自定义指令前请先验证完全访问。');
+  if (command && images.length) throw new Error('Claude 快捷指令请与图片分开发送。');
   const args = [
-    'claude', '--print', ...claudeTools(access),
+    'claude', '--print', ...claudeTools(access,!!command),
     '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
     ...options,
   ];
@@ -500,7 +513,7 @@ export async function send(id, text, onDelta, signal, model = 'default', cwd, fo
     content.push({type:'text',text:value});
     pending.add(uuid);
     return new Promise((resolve,reject)=>{
-      child.stdin.write(JSON.stringify({type:'user',uuid,message:{role:'user',content}})+'\n',error=>{
+      child.stdin.write(JSON.stringify({type:'user',uuid,message:{role:'user',content:command ? value : content}})+'\n',error=>{
         if (error) reject(new Error('Claude Code 未收到消息。'));
         else resolve();
       });
@@ -513,18 +526,19 @@ export async function send(id, text, onDelta, signal, model = 'default', cwd, fo
   const answers=[];
   try {
     await submit(text,images);
-    events?.steer?.(value=>submit(value));
+    if (!command) events?.steer?.(value=>submit(value));
     for await (const line of lines) {
       if (!line.startsWith('{')) continue;
       let event;
       try { event = JSON.parse(line); } catch { continue; }
       if (event.parent_tool_use_id || event.session_id !== expected) continue;
       if (event.type==='user' && event.isReplay) pending.delete(event.uuid);
-      if (access === 'full' && event.type === 'system' && event.subtype === 'init' &&
-          Array.isArray(event.mcp_servers) && !event.mcp_servers.some(s => s.name === 'computer' && s.status === 'connected')) {
-        throw new Error('Claude Cage 未连接 computer 工具，请检查 Cage 主机工具是否开启，再刷新会话。');
+      if (event.type === 'system' && event.subtype === 'init') {
+        if (access==='full') {
+          const connected=event.mcp_servers?.some(s=>s.name==='computer' && s.status==='connected');
+          events?.stage('Claude Code · '+(event.tools?.length || 0)+' 个工具 · computer '+(connected?'已连接':'未连接'));
+        } else events?.stage('正在生成回复');
       }
-      if (event.type === 'system' && event.subtype === 'init') events?.stage(access==='full'?'MCP · computer 已连接':'正在生成回复');
       if (event.type === 'assistant' && Array.isArray(event.message?.content)) {
         replyFiles(event.message.content,files);
         for (const b of event.message.content) if (b.type==='tool_use') events?.stage('调用 · '+b.name);

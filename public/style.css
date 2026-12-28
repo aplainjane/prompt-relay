@@ -304,6 +304,7 @@ article { margin: 25px 0; overflow-wrap: anywhere; }
 #chat.dragging { position: relative; }
 #chat.dragging::after { position: absolute; inset: 12px; display: grid; place-items: center; content: "松开以添加图片或文件"; font-size: 18px; color: var(--accent); background: #fffffff2; border: 2px dashed var(--accent); border-radius: 18px; pointer-events: none; }
 #compose {
+  position: relative;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: end;
@@ -313,6 +314,26 @@ article { margin: 25px 0; overflow-wrap: anywhere; }
   border-radius: 16px;
   border: 1px solid #d8dcde;
   box-shadow: 0 3px 12px #14242a0a;
+}
+#slash-menu {
+  position: absolute; bottom: calc(100% + 7px); inset-inline: 0; z-index: 4;
+  padding: 6px; background: white; border: 1px solid var(--line);
+  border-radius: 15px; box-shadow: 0 6px 30px #14242a20; text-align: left;
+}
+#slash-caption { padding: 5px 10px; font-size: 12px; color: var(--muted); }
+#slash-list { overflow-y: auto; overscroll-behavior: contain; max-height: min(330px, 38dvh, var(--slash-height, 330px)); }
+#slash-list button { width: 100%; min-height: 42px; text-align: left; padding: 8px 10px; justify-content: start; gap: 12px; }
+#slash-list button[aria-selected=true] { background: var(--soft); }
+#slash-list strong { color: var(--ink); font-size: 14px; font-weight: 600; max-width: 55%; }
+#slash-list button[aria-selected=true] strong { color: var(--accent); }
+#slash-list span, #slash-list strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#slash-list span { flex: 1; font-size: 13px; }
+#slash-list small { color: var(--accent); font-size: 11px; }
+@media (max-width: 600px) {
+  #slash-list button { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 0 6px; }
+  #slash-list strong { max-width: none; }
+  #slash-list small { grid-row: 1; grid-column: 2; }
+  #slash-list span { grid-column: 1 / -1; font-size: 12px; }
 }
 textarea { font-size: 15px; resize: none; line-height: 24px; min-height: 36px; padding: 6px 0; max-height: min(28dvh,240px); }
 #compose > button { background: var(--accent); border-radius: 50%; width: 36px; min-height: 36px; }

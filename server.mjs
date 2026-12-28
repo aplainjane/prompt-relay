@@ -242,14 +242,14 @@ async function handle(req,res) {
     }
   }
   const action = new Map([['POST /api/start','send'],['POST /api/steer','steer'],['GET /api/jobs','jobs'],['GET /api/job','job'],['POST /api/stop','stop'],
-    ['GET /api/models','models'],['GET /api/quota','quota'],['GET /api/list','list'],['GET /api/read','read'],['POST /api/send','send'],
+    ['GET /api/models','models'],['GET /api/commands','commands'],['GET /api/quota','quota'],['GET /api/list','list'],['GET /api/read','read'],['POST /api/send','send'],
     ['POST /api/rename','rename'],['POST /api/ticket','ticket'],['POST /api/unlock','unlock']]).get(method+' '+path);
   if (!action) return fail(res,404,'无此接口。');
   const authorizing = action === 'ticket' || action === 'unlock';
   const app = ['ticket','jobs','job','stop'].includes(action) ? 'codex' : method === 'POST' ? body.app : url.searchParams.get('app');
   const writing=action==='send' || action==='steer';
   const access = writing && body.access !== undefined ? body.access : 'read';
-  if (!['read','full'].includes(access) || (access === 'full' && !['codex','claude'].includes(app))) {
+  if (!['read','full'].includes(access) || (access === 'full' && !allowedApps.has(app))) {
     return fail(res,400,'权限参数无效。');
   }
   if (lan && (authorizing || access === 'full')) return fail(res,403,'完全访问仅限 HTTPS。');
@@ -263,7 +263,6 @@ async function handle(req,res) {
     return fail(res,400,'会话参数有误。');
   }
   if (action === 'unlock') {
-    if (!['codex','claude'].includes(app)) return fail(res,400,'此客户端不支持完全访问。');
     if (!admitAttempt(ip,res)) return;
     if (!await auth.verifyPassword(body.password)) return fail(res,403,'登录密码错误，请重新输入。');
     if (sessions.get(token) !== session || session.expires <= Date.now()) return fail(res,401,'登录已过期。');
@@ -273,7 +272,8 @@ async function handle(req,res) {
   if (writing && (typeof body.text!=='string' || !body.text.trim() || body.text.length>32000)) {
     return fail(res,400,'请发送 1 至 32000 个字符。');
   }
-  const projectId = action === 'send' && body.projectId !== '' ? body.projectId : undefined;
+  const projectId = action==='commands' ? url.searchParams.get('projectId') :
+    action === 'send' && body.projectId !== '' ? body.projectId : undefined;
   const model = action === 'send' ? body.model ?? 'default' : 'default';
   const effort = action === 'send' ? body.effort ?? 'default' : 'default';
   const files = action === 'send' ? body.files ?? [] : [];

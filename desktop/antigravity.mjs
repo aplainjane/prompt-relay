@@ -1,4 +1,5 @@
 import {agyQuota} from './quota.mjs';
+import {slash,agySkills} from './commands.mjs';
 import {replyFiles} from './replies.mjs';
 import {execFile, spawn} from 'node:child_process';
 import {promisify} from 'node:util';
@@ -167,14 +168,30 @@ export async function quota(signal) {
   }
 }
 
+export async function commands(cwd,signal) {
+  const {stdout,stderr}=await promisify(execFile)(executable(),['--help'],{windowsHide:true,signal,timeout:5000});
+  const help=stdout+stderr;
+  const result=[];
+  if (/--mode.*\bplan\b/.test(help)) result.push({name:'plan',description:'进入计划模式，先制定方案'});
+  if (help.includes('--disable-slash-commands')) result.push(...await agySkills(cwd,homedir()));
+  return result;
+}
 export async function models() {
   const {stdout} = await promisify(execFile)(executable(), ['models'], {windowsHide:true,timeout:15000});
   return antigravityModels(stdout);
 }
 
+export function agyTools(access,acp=false) {
+  if (access==='full') return [...(acp?['acp','--stdio']:[]),'--dangerously-skip-permissions'];
+  return ['--settings',JSON.stringify({permissions}),...(acp?['acp','--stdio','--sandbox','--include-default-customizations=false']:[])];
+}
+export function permissionOutcome(access,options) {
+  const once=access==='full' && options?.find(option=>option.kind==='allow_once');
+  return once?.optionId ? {outcome:'selected',optionId:once.optionId} : {outcome:'cancelled'};
+}
 // The print interface accepts text. ACP also accepts native image content blocks.
-async function sendImages({cwd,signal,model,session,text,images,onDelta,effort,events}) {
-  const args = ['--settings',JSON.stringify({permissions}),'acp','--stdio','--sandbox','--include-default-customizations=false'];
+async function sendImages({cwd,signal,model,session,text,images,onDelta,effort,events,access}) {
+  const args = agyTools(access,true);
   const child = spawn(executable(),args,{cwd,windowsHide:true,signal});
   child.stderr.resume();
   const lines = createInterface({input:child.stdout,crlfDelay:Infinity});
@@ -194,7 +211,7 @@ async function sendImages({cwd,signal,model,session,text,images,onDelta,effort,e
       let event;
       try { event = JSON.parse(value); } catch { continue; }
       if (event.method && event.id != null) {
-        if (event.method === 'session/request_permission') write({id:event.id,result:{outcome:{outcome:'cancelled'}}});
+        if (event.method === 'session/request_permission') write({id:event.id,result:{outcome:permissionOutcome(access,event.params?.options)}});
         else write({id:event.id,error:{code:-32601,message:'Unsupported request'}});
         continue;
       }
@@ -252,7 +269,7 @@ export async function send(id,text,onDelta,signal,model='default',cwd,fork,acces
   cwd ||= process.env.RELAY_WORKSPACE;
   if (!cwd || !isAbsolute(cwd)) throw new Error('请选择有效的 Antigravity 工作目录');
   return queuedTurns(id,text,images,events,signal,onDelta,
-    (thread,prompt,pictures)=>sendTurn(thread,prompt,onDelta,signal,model,cwd,pictures,effort,events));
+    (thread,prompt,pictures)=>sendTurn(thread,prompt,onDelta,signal,model,cwd,pictures,effort,events,access));
 }
 
 export async function queuedTurns(id,text,images,events,signal,onDelta,run) {
@@ -278,11 +295,22 @@ export async function queuedTurns(id,text,images,events,signal,onDelta,run) {
   } finally { events?.steer?.(null); }
 }
 
-async function sendTurn(id,text,onDelta,signal,model,cwd,images,effort,events) {
+async function sendTurn(id,text,onDelta,signal,model,cwd,images,effort,events,access) {
   events?.stage('正在连接 Antigravity');
   const binary = executable();
+  const parsed=slash(text);
+  const match=parsed.name && (await commands(cwd,signal)).find(c=>c.name===parsed.name);
+  if (match?.full && access!=='full') throw new Error('请先验证完全访问，再使用项目技能。');
+  const command=match ? parsed : {};
+  if (command.name && images.length) throw new Error('Antigravity 快捷指令请与图片分开发送。');
   const args=['--input-format','stream-json','--output-format','stream-json',
-    '--disable-slash-commands','--settings',JSON.stringify({permissions}),'--print-timeout','120m'];
+    ...agyTools(access),'--print-timeout','120m'];
+  if ((!command.name && access!=='full') || command.name==='plan') args.push('--disable-slash-commands');
+  if (command.name==='plan') {
+    if (!command.args.trim()) throw new Error('请在 /plan 后输入需要规划的任务。');
+    args.push('--mode','plan');
+    text=command.args;
+  }
   if (model!=='default') args.push('--model',model);
   if (effort) args.push('--effort',effort);
   const session=id ? identify(id) : null;
@@ -311,7 +339,7 @@ async function sendTurn(id,text,onDelta,signal,model,cwd,images,effort,events) {
     }
   }
   signal.throwIfAborted();
-  if (images.length) return sendImages({cwd,signal,model,session,text,images,onDelta,effort,events});
+  if (images.length) return sendImages({cwd,signal,model,session,text,images,onDelta,effort,events,access});
   const cli=spawn(binary,args,{cwd,shell:false,windowsHide:true,signal,stdio:['pipe','pipe','pipe']});
   let failed=false;
   cli.on('error',()=>{ failed=true; });

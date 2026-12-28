@@ -16,7 +16,7 @@ You leave your desk while Codex is running tests. On your phone, open **Prompt R
 Prompt Relay is a self-hosted web workspace for **Codex, Claude Cage, and Antigravity**.
 
 - **Use your existing setup.** Your projects, tools, and signed-in clients stay on the workstation. You only need a browser on your other devices.
-- **Work across devices.** Browse conversations by project folder, send screenshots, and download generated files. With Full Access, Codex and Claude Cage can run commands and edit files on the workstation.
+- **Work across devices.** Browse conversations by project folder, send screenshots, and download generated files. With Full Access, Codex, Claude Cage and Antigravity can run commands and edit files on the workstation.
 - **Follow several tasks at once.** Ask one agent to implement a change and another to review it. Switch conversations, add instructions, or stop one task independently.
 - **Control network access.** The workstation connects out to your server. Windows needs no inbound port. Keep the server on your LAN or reach it through your VPN.
 
@@ -38,6 +38,10 @@ Prompt Relay is a self-hosted web workspace for **Codex, Claude Cage, and Antigr
 | Antigravity | Resume CLI sessions or start a CLI branch with recent Desktop context | Models reported by the Antigravity CLI |
 
 Choose a project for a new conversation or press **＋** next to a folder. The browser remembers the last model for each client and the reasoning effort for each model. Open the quota or balance panel to see remaining usage and reset times. In Claude Cage, **Refresh** requests a new reading for the default account.
+
+### Slash commands
+
+Type `/` at the start of a message. Tap an option or use the arrow keys and Enter. Press Esc to dismiss. Try `/model`, `/effort` or `/rename`. Relay loads shortcuts in the background at sign-in and checks for project skills when you switch folders. Add any arguments before sending a skill.
 
 ### Names and drafts
 
@@ -65,6 +69,6 @@ You need a Windows workstation with your chosen clients and a trusted Linux serv
 2. Open the [local entry point](http://127.0.0.1:18444/) on the workstation. Use the one-time setup code to create your account. For an upgrade, use your previous access password.
 3. Open the [server address](docs/deployment.md#访问) on your phone or Mac and sign in with the same account. **已连接** means the workstation is connected.
 
-Use trusted HTTPS. Reserve HTTP for a trusted LAN. Codex and Claude Cage start in read-only mode. Enter your workspace password again to enable [Full Access](docs/deployment.md#完全访问) for all conversations in that client. After a new login, each client that previously used Full Access prompts for verification before restoring it.
+Use trusted HTTPS. Reserve HTTP for a trusted LAN. Codex, Claude Cage and Antigravity start in read-only mode. Enter your workspace password again to enable [Full Access](docs/deployment.md#完全访问) for all conversations in that client. After a new login, each client that previously used Full Access prompts for verification before restoring it.
 
 [Account management](docs/deployment.md#创建账号与重置密码) · [Attachment storage](docs/deployment.md#模型和附件) · [Conversation continuity](docs/deployment.md#项目与续聊) · [Maintenance](docs/deployment.md#日常使用)

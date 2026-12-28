@@ -79,6 +79,24 @@ test('signatures are bound to the login, operation, client, project, thread and 
   }
 });
 
+test('Antigravity requires a separate password grant, including queued messages',async()=>{
+  const {guard,api,code,scope,sign,reload}=setup();
+  await api.unlock(code,'claude');
+  const request={...payload,app:'antigravity'};
+  await assert.rejects(sign(request));
+  await api.unlock(code,request.app);
+  guard.verify(await sign(request));
+  const follow={app:request.app,access:'full',job:randomBytes(16).toString('hex'),text:'next'};
+  const proof=await api.sign(follow,'steer');
+  guard.verify({...follow,action:'steer',scope,proof});
+  const tab=reload();
+  await tab.restore();
+  assert(tab.enabled(request.app));
+  await tab.readOnly(request.app);
+  await assert.rejects(sign(request));
+  assert(tab.enabled('claude'));
+});
+
 test('expired tickets are rejected', async t => {
   const { api, guard, sign, code } = setup();
   await api.unlock(code, payload.app);
@@ -90,7 +108,7 @@ test('expired tickets are rejected', async t => {
 
 test('client grants survive a reload independently and read-only revokes just one',async () => {
   const {api,guard,sign,code,scope,reload,stored}=setup();
-  assert.throws(()=>guard.unlock(scope,'antigravity'),denied);
+  assert.throws(()=>guard.unlock(scope,'unknown'),denied);
   await api.unlock(code,'codex');
   const previous=await sign();
   await assert.rejects(api.sign({...payload,app:'claude'}));
@@ -187,7 +205,7 @@ test('only boolean client preferences survive connector restarts',t=>{
   const proof={app:'codex',restore:true};
   assert.deepEqual(guard.ticket(scope,proof),{preferred:false});
   const grant=guard.unlock(scope,'codex');
-  assert.deepEqual(JSON.parse(readFileSync(file,'utf8')),{codex:true,claude:false});
+  assert.deepEqual(JSON.parse(readFileSync(file,'utf8')),{codex:true,claude:false,antigravity:false});
   const restarted=accessGuard(file);
   assert.deepEqual(restarted.ticket(scope,{...proof,resume:grant.resume}),{preferred:true});
   assert.throws(()=>restarted.ticket(scope,{app:'codex'}),denied);

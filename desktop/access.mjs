@@ -16,7 +16,7 @@ export function accessGuard(preferenceFile) {
   if (preferenceFile) {
     try {
       const saved = JSON.parse(readFileSync(preferenceFile,'utf8'));
-      for (const app of ['codex','claude']) if (saved?.[app] === true) preferred.add(app);
+      for (const app of ['codex','claude','antigravity']) if (saved?.[app] === true) preferred.add(app);
     } catch (error) {
       if (error.code !== 'ENOENT') console.warn('无法读取完全访问偏好，默认使用只读模式。');
     }
@@ -28,7 +28,7 @@ export function accessGuard(preferenceFile) {
     if (!preferenceFile) return;
     try {
       mkdirSync(dirname(preferenceFile),{recursive:true,mode:0o700});
-      const data = {codex:preferred.has('codex'),claude:preferred.has('claude')};
+      const data = {codex:preferred.has('codex'),claude:preferred.has('claude'),antigravity:preferred.has('antigravity')};
       writeFileSync(preferenceFile+'.tmp',JSON.stringify(data),{mode:0o600});
       renameSync(preferenceFile+'.tmp',preferenceFile);
     } catch {
@@ -38,7 +38,7 @@ export function accessGuard(preferenceFile) {
     }
   }
   function grantId(scope, app) {
-    if (!/^[a-f0-9]{32}$/.test(scope) || !['codex','claude'].includes(app)) throw denied();
+    if (!/^[a-f0-9]{32}$/.test(scope) || !['codex','claude','antigravity'].includes(app)) throw denied();
     return scope + ':' + app;
   }
   function unlock(scope, app) {
