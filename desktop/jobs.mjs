@@ -2,6 +2,7 @@
 export function jobStore() {
   const jobs = new Map();
   const summary = j => ({job:j.job,app:j.app,id:j.id,thread:j.thread,projectId:j.projectId,
+    access:j.access,steerable:Boolean(j.receive && !j.ctrl.signal.aborted && j.state==='running'),
     title:j.text.slice(0,60),started:j.started,state:j.state,version:j.version,stage:j.steps.at(-1)});
   function prune() {
     let size = 0, count = 0;
@@ -20,7 +21,7 @@ export function jobStore() {
     if (id && active.some(j=>j.app===app && (j.id===id || j.thread===id))) throw new Error('这条会话正在运行。');
     const ctrl = new AbortController();
     const j = {job,app,id,owner,projectId,text,files,ctrl,started:Date.now(),state:'running',version:0,
-      partial:'',steps:['正在连接客户端']};
+      access:msg.access ?? 'read',supplements:[],partial:'',steps:['正在连接客户端']};
     jobs.set(job,j);
     const update = {
       delta(value) { j.partial=(j.partial+value).slice(-250000); j.version++; },
@@ -31,6 +32,7 @@ export function jobStore() {
         j.version++;
       },
       thread(value) { j.thread=value; j.version++; },
+      steer(receive) { j.receive=receive; j.version++; },
     };
     const timer=setTimeout(()=>ctrl.abort('timeout'), 2*3600000);
     Promise.resolve().then(()=>run(update,ctrl.signal)).then(result=>{
@@ -44,12 +46,30 @@ export function jobStore() {
       j.code=e.code;
     }).finally(()=>{
       clearTimeout(timer);
+      j.receive=null;
       j.version++;
       j.finished=Date.now();
-      j.size=Buffer.byteLength(JSON.stringify([j.files,j.result,j.partial,j.text]));
+      j.size=Buffer.byteLength(JSON.stringify([j.files,j.result,j.partial,j.text,j.supplements]));
       prune();
     });
     return summary(j);
+  }
+  async function steer({owner,job,app,access,text}, visibleText=text) {
+    const j=jobs.get(job);
+    if (!j || !owner || owner!==j.owner || app!==j.app || access!==j.access ||
+        j.state!=='running' || j.ctrl.signal.aborted || !j.receive) {
+      throw new Error('任务已结束或权限不匹配，未补发。');
+    }
+    if (typeof text!=='string' || !text.trim() || text.length>32000) throw new Error('补发内容无效。');
+    if (j.delivering) throw new Error('正在确认上一条补充消息，请稍后再试。');
+    if (j.supplements.reduce((n,s)=>n+s.length,0)+text.length>250000) throw new Error('本次任务补发内容过长。');
+    j.delivering=true;
+    try {
+      await j.receive(text);
+      j.supplements.push(visibleText);
+      j.version++;
+      return {ok:true};
+    } finally { j.delivering=false; }
   }
   function query({action,owner,job,version,includeInput}) {
     prune();
@@ -61,8 +81,8 @@ export function jobStore() {
       return {ok:true};
     }
     if (version===j.version && j.state==='running' && !includeInput) return {unchanged:true};
-    return {...summary(j),partial:j.partial,steps:j.steps,result:j.result,error:j.error,code:j.code,
+    return {...summary(j),partial:j.partial,steps:j.steps,supplements:j.supplements,result:j.result,error:j.error,code:j.code,
       ...(includeInput && {input:{text:j.text,files:j.files}})};
   }
-  return {start,query,prune};
+  return {start,query,steer,prune};
 }

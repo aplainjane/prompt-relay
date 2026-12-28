@@ -59,13 +59,19 @@ export async function gatewayUsage(signal) {
   return gatewayQuota(await res.json());
 }
 
-export function cageQuota(body) {
+export function cageQuota(body, failed = false) {
   const account = body?.accounts?.find(a => a.id && a.id === body.default_account);
+  if (!account || account.usage_status === 'identity_changed') {
+    return {rows:[],note:'无法确认 Cage 当前账号，请在 Cage 中检查默认账号。'};
+  }
   const q = account?.quota;
   const rows = [['five_hour','5 小时'],['seven_day','7 天'],['seven_day_opus','Opus · 7 天'],['seven_day_sonnet','Sonnet · 7 天']]
     .flatMap(([k,label])=>percent(label,q?.[k]?.used_percentage,q?.[k]?.resets_at));
-  return {rows, observed:seconds(q?.observed_at || account?.usage_checked_at),
-    note:account ? '来自 Cage 默认账号最近一次上报。' : 'Cage 没有可确认的默认账号。'};
+  const observed=seconds(q?.observed_at);
+  const stale=failed || (account.usage_status && account.usage_status !== 'reported') ||
+    !observed || Date.now()/1000-observed > 300;
+  return {rows, observed, stale:Boolean(stale),
+    note:stale ? '未取得完整的新额度，下方时间为最近上报时间，历史值仅供参考。' : '来自 Cage 默认账号，显示剩余百分比。'};
 }
 
 export function agyQuota(data) {

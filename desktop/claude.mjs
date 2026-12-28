@@ -241,10 +241,15 @@ function executable() {
   return file;
 }
 
-async function query(args, signal) {
-  const { stdout } = await execute(executable(), args, {
+async function query(args, signal, input) {
+  const command = execute(executable(), args, {
     windowsHide: true, timeout: 30000, signal, maxBuffer: 12 * 1024 * 1024,
   });
+  if (input) {
+    command.child.stdin.on('error',()=>{});
+    command.child.stdin.end(JSON.stringify(input));
+  }
+  const {stdout}=await command;
   // Some releases print resource notices before the JSON object.
   return JSON.parse(stdout.slice(stdout.indexOf('{')));
 }
@@ -336,10 +341,20 @@ export function resolveTurn({ sessions, hosts, loggedIn }, id, cwd) {
   return { expected, host, options: [id ? '--resume' : '--session-id', expected] };
 }
 
-export async function quota(signal) {
+export async function quota(signal, force = false) {
   const {data} = await query(['agent','request','GET','/api/claude-accounts'],signal);
   if (data?.http_status !== 200) throw new Error();
-  return cageQuota(data.body);
+  const body=data.body;
+  const account=body.accounts?.find(a=>a.id && a.id===body.default_account);
+  // GET is a snapshot. Ask Cage to check its own account inside the guest.
+  if (!account || (!force && (body.scheduling?.manual_usage_only ||
+      Date.now()/1000 - (account.usage_checked_at || 0) < 60))) return cageQuota(body);
+  try {
+    const result=await query(['agent','call','claude-accounts.change','--input','-'],signal,
+      {action:'refresh',id:account.id});
+    if (result.status==='completed' && result.data?.accounts) return cageQuota(result.data);
+  } catch { /* Keep the observation time of the last snapshot. */ }
+  return cageQuota(body,true);
 }
 
 export async function models() {
@@ -392,7 +407,7 @@ export async function send(id, text, onDelta, signal, model = 'default', cwd, fo
   ];
   if (model !== 'default') args.push('--model', model);
   if (effort) args.push('--effort', effort);
-  if (images.length) args.push('--input-format', 'stream-json');
+  args.push('--input-format','stream-json','--replay-user-messages');
   const timeout = AbortSignal.timeout(7200000);
   events?.thread(expected);
   events?.stage('正在连接 Claude Code');
@@ -405,21 +420,36 @@ export async function send(id, text, onDelta, signal, model = 'default', cwd, fo
   child.stderr.setEncoding('utf8');
   child.stderr.on('data', chunk => { errorOutput = (errorOutput + chunk).slice(-3000); });
   child.stdin.on('error', () => child.kill());
-  if (images.length) {
-    const content = images.map(i => ({ type: 'image', source: { type:'base64', media_type:i.type, data:i.data } }));
-    content.push({ type:'text', text });
-    child.stdin.end(JSON.stringify({ type:'user', message:{ role:'user', content } }) + '\n');
-  } else child.stdin.end(text);
+  // Claude Code may fold more input into this turn or run it after the first result.
+  // Keep stdin open until it has replayed all submitted user messages.
+  const pending=new Set();
+  function submit(value, pictures=[]) {
+    if (signal?.aborted || !child.stdin.writable) throw new Error('Claude Code 会话已关闭。');
+    const uuid=randomUUID();
+    const content=pictures.map(i=>({type:'image',source:{type:'base64',media_type:i.type,data:i.data}}));
+    content.push({type:'text',text:value});
+    pending.add(uuid);
+    return new Promise((resolve,reject)=>{
+      child.stdin.write(JSON.stringify({type:'user',uuid,message:{role:'user',content}})+'\n',error=>{
+        if (error) reject(new Error('Claude Code 未收到消息。'));
+        else resolve();
+      });
+    });
+  }
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
   const files = [];
   let streamed = '';
   let result;
+  const answers=[];
   try {
+    await submit(text,images);
+    events?.steer?.(value=>submit(value));
     for await (const line of lines) {
       if (!line.startsWith('{')) continue;
       let event;
       try { event = JSON.parse(line); } catch { continue; }
       if (event.parent_tool_use_id || event.session_id !== expected) continue;
+      if (event.type==='user' && event.isReplay) pending.delete(event.uuid);
       if (access === 'full' && event.type === 'system' && event.subtype === 'init' &&
           Array.isArray(event.mcp_servers) && !event.mcp_servers.some(s => s.name === 'computer' && s.status === 'connected')) {
         throw new Error('Claude Cage 未连接 computer 工具，请检查 Cage 主机工具是否开启，再刷新会话。');
@@ -432,7 +462,14 @@ export async function send(id, text, onDelta, signal, model = 'default', cwd, fo
       if (event.type==='user' && Array.isArray(event.message?.content)) {
         for (const b of event.message.content) if (b.type==='tool_result') events?.stage(b.is_error?'工具调用失败':'工具执行完成');
       }
-      if (event.type === 'result') result = event;
+      if (event.type === 'result') {
+        result=event;
+        if (!event.is_error && event.result) answers.push(event.result);
+        if (!pending.size || event.is_error) {
+          events?.steer?.(null);
+          child.stdin.end();
+        } else onDelta('\n\n');
+      }
       const delta = event.event?.delta;
       if (event.type === 'stream_event' && delta?.type === 'text_delta' && typeof delta.text === 'string') {
         streamed += delta.text;
@@ -442,13 +479,13 @@ export async function send(id, text, onDelta, signal, model = 'default', cwd, fo
     const [code] = await closed;
     signal?.throwIfAborted();
     if (timeout.aborted) throw new Error('Claude Cage 响应超时');
-    if (code !== 0 || !result || result.is_error) {
+    if (code !== 0 || !result || result.is_error || pending.size) {
       if (/需要.*登录|cage login|not logged in|oauth|authentication_error/i.test(errorOutput + (result?.result || ''))) {
         throw new Error(loginHint);
       }
       throw new Error('Cage 未完成回复，请检查账号、额度和会话状态。');
     }
-    const answer = result.result || streamed;
+    const answer = answers.join('\n\n') || streamed;
     if (typeof answer !== 'string' || (!answer && !files.length)) throw new Error('Claude Cage 没有返回正文');
     if (!streamed) onDelta(answer);
     return { id: expected, text: answer, files };

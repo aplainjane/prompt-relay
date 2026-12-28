@@ -32,11 +32,11 @@ const guard = accessGuard();
 const catalogs = new Map();
 const quotas = new Map();
 
-function quota(app, client) {
+function quota(app, client, force) {
   const prior = quotas.get(app);
-  if (prior?.until > Date.now()) return prior.result;
-  const entry = {until:Infinity};
-  entry.result = client.quota(AbortSignal.timeout(app === 'antigravity' ? 42000 : 12000))
+  if (prior?.until > Date.now() && (!force || (prior.until===Infinity && prior.force))) return prior.result;
+  const entry = {until:Infinity,force};
+  entry.result = client.quota(AbortSignal.timeout(app === 'codex' ? 12000 : 42000),force)
     .then(data => ({...data, checked:Math.floor(Date.now()/1000)}))
     .catch(() => ({rows:[], note:'客户端未能提供额度，请检查登录状态和网络。'}))
     .finally(() => { entry.until = Date.now()+15000; });
@@ -83,8 +83,9 @@ async function respond(message, delta, signal) {
   if (access === 'full') guard.verify(message);
   else if (access !== 'read' || message.proof != null) throw new Error('权限参数无效。');
   if (['jobs','job','stop'].includes(action)) return tasks.query(message);
+  if (action==='steer') return tasks.steer(message,display(text));
   if (action === 'models') return {models:await models(client)};
-  if (action === 'quota') return quota(app,client);
+  if (action === 'quota') return quota(app,client,message.refresh);
   if (action === 'list') {
     const data = await sessions(app);
     return {
@@ -99,7 +100,7 @@ async function respond(message, delta, signal) {
     return tasks.start({...message,text:display(text)},async (events,jobSignal)=>{
       try {
         return await execute(message,value=>events.delta(display(value)),jobSignal,{
-          stage:value=>events.stage(display(value)),thread:events.thread,
+          stage:value=>events.stage(display(value)),thread:events.thread,steer:events.steer,
         });
       } catch(e) { throw safeError(e); }
     });

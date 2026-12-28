@@ -9,6 +9,22 @@ const browser = readFileSync(new URL('../public/access.js', import.meta.url), 'u
 const payload = { app: 'codex', access: 'full', id: null, projectId: 'project', text: 'Hello\n"test"' };
 const denied = { code: 'ACCESS_DENIED' };
 
+test('full-access supplements require a fresh signature bound to their job and text',async()=>{
+  const {api,guard,scope,code}=setup();
+  await api.unlock(code,'codex');
+  const msg={action:'steer',app:'codex',scope,access:'full',job:randomBytes(16).toString('hex'),text:'change'};
+  const signed=async()=>({...msg,proof:await api.sign(msg,'steer')});
+  const valid=await signed();
+  guard.verify(valid);
+  assert.throws(()=>guard.verify(valid),denied);
+  for (const change of [{action:'send'},{job:'other'},{text:'other'},{access:'read'}]) {
+    const m=await signed();
+    assert.throws(()=>guard.verify({...m,...change}),denied);
+  }
+  const proof=await api.sign(msg);
+  assert.throws(()=>guard.verify({...msg,proof}),denied);
+});
+
 function setup() {
   const code = randomBytes(12).toString('hex');
   const scope = randomBytes(16).toString('hex');

@@ -215,6 +215,40 @@ async function sendImages({cwd,signal,model,session,text,images,onDelta,effort,e
 }
 
 export async function send(id,text,onDelta,signal,model='default',cwd,fork,access,images=[],effort,events) {
+  if (id && !cwd) {
+    const session=identify(id);
+    cwd=conversationProjects(session.kind).get(session.key)?.cwd;
+  }
+  cwd ||= process.env.RELAY_WORKSPACE;
+  if (!cwd || !isAbsolute(cwd)) throw new Error('请选择有效的 Antigravity 工作目录');
+  return queuedTurns(id,text,images,events,signal,onDelta,
+    (thread,prompt,pictures)=>sendTurn(thread,prompt,onDelta,signal,model,cwd,pictures,effort,events));
+}
+
+export async function queuedTurns(id,text,images,events,signal,onDelta,run) {
+  // The CLI processes one turn per input. Resume only its returned CLI thread,
+  // including when the initial prompt created a branch from Desktop history.
+  const queue=[];
+  const answers=[], files=[];
+  events?.steer?.(value=>queue.push(value));
+  try {
+    while (true) {
+      const result=await run(id,text,images);
+      answers.push(result.text);
+      files.push(...result.files);
+      if (!queue.length) return {...result,text:answers.join('\n\n'),files};
+      signal.throwIfAborted();
+      id=result.id;
+      events?.thread(id);
+      text=queue.shift();
+      images=[];
+      onDelta('\n\n');
+      events?.stage('正在处理排队消息');
+    }
+  } finally { events?.steer?.(null); }
+}
+
+async function sendTurn(id,text,onDelta,signal,model,cwd,images,effort,events) {
   events?.stage('正在连接 Antigravity');
   const binary = executable();
   const args=['--input-format','stream-json','--output-format','stream-json',
@@ -222,9 +256,6 @@ export async function send(id,text,onDelta,signal,model='default',cwd,fork,acces
   if (model!=='default') args.push('--model',model);
   if (effort) args.push('--effort',effort);
   const session=id ? identify(id) : null;
-  if (session && !cwd) cwd=conversationProjects(session.kind).get(session.key)?.cwd;
-  cwd ||= process.env.RELAY_WORKSPACE;
-  if (!cwd || !isAbsolute(cwd)) throw new Error('请选择有效的 Antigravity 工作目录');
   // A CLI resume already owns its project. Only attach a new branch to an unambiguous CLI project.
   if (session?.kind!=='cli') {
     const matches=new Set();

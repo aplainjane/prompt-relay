@@ -72,12 +72,13 @@ const relayAccess = (() => {
     }));
   }
 
-  async function sign({ app, access, id, projectId, fork, text, model = 'default', files = [], effort = 'default' }) {
+  async function sign({ app, access, job, id, projectId, fork, text, model = 'default', files = [], effort = 'default' }, action='send') {
     const key = keys.get(app);
     if (!key || !window.isSecureContext || !crypto.subtle) throw new Error('完全访问授权已过期。');
     const {nonce} = await request('ticket',{proof:{app}});
     if (!valid(nonce)) throw new Error('未取得授权凭证。');
-    const fields = ['send',app,access,id ?? null,projectId || null,fork === true,text,model,files,effort];
+    const fields = action==='steer' ? ['steer',app,access,job,text] :
+      ['send',app,access,id ?? null,projectId || null,fork === true,text,model,files,effort];
     const data = encode(JSON.stringify(['relay-v1',nonce,...fields]));
     const signed = await crypto.subtle.sign('HMAC',key,data);
     if (key !== keys.get(app)) throw new Error('授权已取消，消息未发送。');

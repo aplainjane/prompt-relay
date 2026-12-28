@@ -303,6 +303,12 @@ article { margin: 25px 0; overflow-wrap: anywhere; }
 textarea { font-size: 15px; resize: none; line-height: 24px; min-height: 36px; padding: 6px 0; max-height: min(28dvh,240px); }
 #compose > button { background: var(--accent); border-radius: 50%; width: 36px; min-height: 36px; }
 #compose > button:hover { filter: brightness(.9); }
+#compose.running { grid-template-columns: auto minmax(0, 1fr) auto auto; }
+#compose #steer { width: auto; border-radius: 18px; padding: 0 13px; font-size: 13px; }
+#compose #stop { background: var(--ink); }
+.supplement small { color: var(--muted); margin-bottom: 4px; }
+#quota-refresh:disabled svg { animation: quota-spin 1s linear infinite; }
+@keyframes quota-spin { to { transform: rotate(360deg); } }
 #compose #attach { color: var(--muted); background: var(--wash); }
 #compose #attach:hover { color: var(--accent); background: var(--soft); }
 #stop svg { fill: currentColor; width: 14px; }

@@ -241,18 +241,21 @@ async function handle(req,res) {
       return json(res,200,{ok:true});
     }
   }
-  const action = new Map([['POST /api/start','send'],['GET /api/jobs','jobs'],['GET /api/job','job'],['POST /api/stop','stop'],
+  const action = new Map([['POST /api/start','send'],['POST /api/steer','steer'],['GET /api/jobs','jobs'],['GET /api/job','job'],['POST /api/stop','stop'],
     ['GET /api/models','models'],['GET /api/quota','quota'],['GET /api/list','list'],['GET /api/read','read'],['POST /api/send','send'],
     ['POST /api/ticket','ticket'],['POST /api/unlock','unlock']]).get(method+' '+path);
   if (!action) return fail(res,404,'无此接口。');
   const authorizing = action === 'ticket' || action === 'unlock';
   const app = ['ticket','jobs','job','stop'].includes(action) ? 'codex' : method === 'POST' ? body.app : url.searchParams.get('app');
-  const access = action === 'send' && body.access !== undefined ? body.access : 'read';
+  const writing=action==='send' || action==='steer';
+  const access = writing && body.access !== undefined ? body.access : 'read';
   if (!['read','full'].includes(access) || (access === 'full' && !['codex','claude'].includes(app))) {
     return fail(res,400,'权限参数无效。');
   }
   if (lan && (authorizing || access === 'full')) return fail(res,403,'完全访问仅限 HTTPS。');
-  if (action === 'send' && access !== 'full' && body.proof != null) return fail(res,400,'权限与授权信息不匹配。');
+  if (writing && access !== 'full' && body.proof != null) return fail(res,400,'权限与授权信息不匹配。');
+  if (action==='steer' && (typeof body.job!=='string' || !/^[0-9a-f]{32}$/.test(body.job) ||
+      body.files!=null || body.id!=null || body.projectId!=null || body.fork)) return fail(res,400,'补发参数无效。');
   const id = action==='send'?body.id:url.searchParams.get('id');
   if (!allowedApps.has(app) || (id!=null && (typeof id!=='string' || !id || id.length>140)) || (action==='read' && !id)) {
     return fail(res,400,'会话参数有误。');
@@ -265,7 +268,7 @@ async function handle(req,res) {
     attempts.delete(ip);
     body = {};
   }
-  if (action==='send' && (typeof body.text!=='string' || !body.text.trim() || body.text.length>32000)) {
+  if (writing && (typeof body.text!=='string' || !body.text.trim() || body.text.length>32000)) {
     return fail(res,400,'请发送 1 至 32000 个字符。');
   }
   const projectId = action === 'send' && body.projectId !== '' ? body.projectId : undefined;
@@ -295,6 +298,7 @@ async function handle(req,res) {
     res.flushHeaders();
   }
   notify({key,action,app,id,projectId,fork,access,proof:body.proof,scope:lan?undefined:session.scope,
+    refresh:action==='quota' && url.searchParams.get('refresh')==='1',
     owner:session.scope,background:path==='/api/start',job:method==='POST'?body.job:url.searchParams.get('job'),
     version:Number(url.searchParams.get('v') ?? -1),includeInput:url.searchParams.has('input'),
     text:body.text,model,effort,files});

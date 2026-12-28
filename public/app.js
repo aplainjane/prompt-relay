@@ -151,6 +151,7 @@ function setAccess(full) {
 
 function syncAccess() {
   setAccess(secureAccess && authenticated && typeof relayAccess !== 'undefined' && relayAccess.enabled(app));
+  updateControls();
 }
 async function restoreAccess() {
   if (!secureAccess || !authenticated || !online || restoringAccess || typeof relayAccess==='undefined') return;
@@ -172,7 +173,7 @@ byId('access-read').onclick = () => {
   setAccess(false);
 };
 byId('access-full').onclick = () => {
-  if (app === 'antigravity' || fullAccess || stream || unlocking) return;
+  if (app === 'antigravity' || fullAccess || (stream && stream.access!=='full') || unlocking) return;
   byId('access-insecure').hidden = secureAccess;
   byId('access-form').hidden = !secureAccess;
   byId('access-https').href = 'https://' + location.hostname + ':' + httpsPort + '/';
@@ -209,6 +210,7 @@ byId('access-form').onsubmit = async event => {
   } finally {
     unlocking = false;
     byId('access-confirm').disabled = false;
+    updateControls();
   }
 };
 window.addEventListener('pageshow', event => {
@@ -217,18 +219,27 @@ window.addEventListener('pageshow', event => {
 
 function updateControls() {
   byId('send').hidden = Boolean(stream);
+  byId('compose').classList.toggle('running',!!stream);
+  const queue=app==='antigravity';
+  const steer=byId('steer');
+  steer.hidden=!stream;
+  steer.textContent=stream?.delivering?'发送中':queue?'排队':'补发';
+  steer.title=queue?'在本轮结束后自动发送':'向当前任务补发指令';
+  input.placeholder=!stream ? '给 '+clients[app].name+' 发送消息' :
+    stream.access==='full' && !fullAccess ? '请先验证完全访问' :
+    queue?'本轮结束后发送…':'补充或调整当前指令…';
   checkSize();
   byId('forward-chat').disabled = Boolean(stream) || reading || !historyRows.length;
   byId('model').disabled = Boolean(stream) || loadingProjects || restoringModel;
   byId('effort').disabled = Boolean(stream) || loadingProjects;
   byId('attach').disabled = Boolean(stream) || loadingFiles || !!activeSession?.readOnly;
   byId('access-read').disabled = Boolean(stream);
-  byId('access-full').disabled = Boolean(stream) || loadingProjects || reading || restoringAccess;
+  byId('access-full').disabled = (stream && stream.access!=='full') || loadingProjects || reading || restoringAccess;
   project.disabled = id !== null || Boolean(stream) || loadingProjects;
   projectFilter.disabled = false;
   byId('stop').hidden = !stream;
   byId('refresh').disabled = Boolean(stream);
-  input.readOnly = Boolean(stream);
+  input.readOnly = Boolean(stream?.delivering);
   byId('stop').disabled = Boolean(stream?.stopping);
 }
 
@@ -244,6 +255,8 @@ function checkSize() {
   byId('send').disabled = restoringAccess || restoringModel || excess > 0 || (!input.value.trim() && !attachments.length) || loadingFiles || reading || !online || activeSession?.readOnly ||
     (id === null && (loadingProjects || !project.value));
   byId('fork').disabled = byId('send').disabled || Boolean(stream);
+  byId('steer').disabled = !stream?.steerable || stream.delivering || stream.stopping || !online ||
+    (stream.access==='full' && !fullAccess) || excess>0 || !input.value.trim() || attachments.length>0;
 }
 
 function setOnline(value) {
@@ -487,7 +500,7 @@ function showQuota(data) {
   const button = byId('quota');
   const box = byId('quota-rows');
   const now = Date.now()/1000;
-  const live = rows.filter(r => !r.reset || r.reset > now);
+  const live = data?.stale ? [] : rows.filter(r => !r.reset || r.reset > now);
   const percent = live.filter(r => r.unit === '%');
   button.classList.toggle('low', percent.some(r => r.remaining <= 10));
   button.textContent = live.length && !percent.length ? '余额' : '额度';
@@ -498,7 +511,7 @@ function showQuota(data) {
   }
   byId('quota-title').textContent = clients[app].name + ' 剩余额度';
   byId('quota-note').textContent = data?.note || '';
-  const timestamp = data?.observed || data?.checked;
+  const timestamp = data?.observed || (!data?.stale && data?.checked);
   byId('quota-time').textContent = timestamp ? (data.observed ? '上报于 ' : '查询于 ') + quotaDate(timestamp) : '';
   box.replaceChildren();
   if (!rows.length) box.textContent = data ? '暂无额度数据' : '正在查询…';
@@ -508,7 +521,7 @@ function showQuota(data) {
     const expired = row.reset && row.reset <= now;
     const value = row.unit === '%' ? row.remaining+'%' :
       row.remaining.toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:4})+' USD';
-    head.append(node('span','',row.label),node('strong','',expired ? '等待更新' : value));
+    head.append(node('span','',row.label),node('strong','',expired ? '等待更新' : (data.stale?'上次 ':'')+value));
     item.append(head);
     if (row.unit === '%' && !expired) {
       const bar = node('progress');
@@ -521,12 +534,14 @@ function showQuota(data) {
     box.append(item);
   }
 }
-async function loadQuota(clear = false) {
+async function loadQuota(clear = false, force = false) {
   const epoch = ++quotaEpoch;
   if (clear) showQuota(null);
   byId('quota-refresh').disabled = true;
   try {
-    const data = await cached('quota?app='+app,clear?15000:0);
+    const path='quota?app='+app;
+    const data = force ? await request(path+'&refresh=1') : await cached(path,clear?15000:0);
+    if (epoch===quotaEpoch && force) cache.set(path,{data,at:Date.now()});
     if (epoch === quotaEpoch) showQuota(data);
   } catch (err) {
     if (epoch === quotaEpoch) showQuota({note:err.message});
@@ -539,7 +554,7 @@ byId('quota').onclick = () => {
   if (!byId('quota-refresh').disabled) loadQuota();
 };
 byId('quota-close').onclick = () => byId('quota-dialog').close();
-byId('quota-refresh').onclick = () => loadQuota();
+byId('quota-refresh').onclick = () => loadQuota(false,true);
 
 function renderModels(models) {
   availableModels = models;
@@ -995,7 +1010,8 @@ async function selectChat(key, row = null, extra = '', files = [], task = null) 
   const epoch=++readEpoch;
   drawer(false);
   tabState.set(app,{row:activeSession,job:stream?.job});
-  if (!stream) {
+  if (stream) stream.draft=input.value;
+  else {
     if (input.value) drafts.set(draftKey(),input.value);
     else drafts.delete(draftKey());
     if (attachments.length) fileDrafts.set(draftKey(),attachments);
@@ -1026,7 +1042,7 @@ async function selectChat(key, row = null, extra = '', files = [], task = null) 
     fileDrafts.set(draft,[...(fileDrafts.get(draft)||[]),...files]);
     toast('已放入输入框，确认后发送');
   }
-  input.value=stream?'':drafts.get(draft) || '';
+  input.value=stream ? stream.draft || '' : drafts.get(draft) || '';
   attachments=stream?[]:fileDrafts.get(draft) || [];
   renderFiles();
   const stored=histories.get(draft);
@@ -1216,6 +1232,17 @@ function openJob(j) {
   selectChat(j.app,row,'',[],j);
 }
 
+function showSupplements(j,reply) {
+  const lines=j.supplements || [];
+  for (let i=Number(reply.dataset.count || 0);i<lines.length;i++) {
+    const entry=message('user',lines[i]);
+    entry.classList.add('supplement');
+    entry.prepend(node('small','',j.app==='antigravity'?'排队消息':'补充指令'));
+    reply.before(entry);
+  }
+  reply.dataset.count=String(lines.length);
+}
+
 function mountJob(j) {
   const box=byId('messages');
   box.querySelector('.hint')?.remove();
@@ -1225,6 +1252,7 @@ function mountJob(j) {
   reply.querySelector('.actions').hidden=true;
   renderReply(reply.querySelector('.text'),j.partial || '');
   box.append(message('user',j.input?.text || j.title,j.input?.files),reply);
+  showSupplements(j,reply);
   latest();
 }
 
@@ -1254,7 +1282,9 @@ async function syncTasks(restore=false) {
           cache.delete('list?app='+j.app);
           if (j.id) histories.delete(JSON.stringify([j.app,j.id]));
         }
+        const changed=j.steerable!==info.steerable;
         Object.assign(j,info);
+        if (j===stream && changed) updateControls();
       }
     }
     for (const [key,j] of jobs) {
@@ -1285,7 +1315,7 @@ async function pollJob(j) {
   try {
     const path='job?job='+j.job+'&v='+(j.painted ?? -1)+(j.input?'':'&input=1');
     const data=await request(path,undefined,AbortSignal.timeout?.(30000));
-    if (generation!==token || stream!==j || data.unchanged) return;
+    if (generation!==token || stream!==j || data.unchanged || (j.delivering && data.state!=='running')) return;
     if (data.job!==j.job) throw new Error('任务编号不一致。');
     const first=!j.input;
     Object.assign(j,data,{painted:data.version});
@@ -1295,7 +1325,9 @@ async function pollJob(j) {
     if (first && j.input) {
       reply.previousElementSibling?.replaceWith(message('user',j.input.text,j.input.files));
     }
+    showSupplements(j,reply);
     if (data.state==='running') {
+      updateControls();
       showSteps(reply,j.steps,'running');
       renderReply(reply.querySelector('.text'),data.partial);
       if (follow) latest();
@@ -1312,7 +1344,7 @@ function releaseJob(j) {
   stream=null;
   j.seen=true;
   try { sessionStorage.setItem('relay.seenJobs',JSON.stringify([...jobs.values()].filter(t=>t.seen).map(t=>t.job).slice(-32))); } catch {}
-  j.base=j.input=j.result=j.partial=undefined;
+  j.base=j.input=j.result=j.partial=j.draft=j.supplements=undefined;
   cache.delete('list?app='+app);
   renderTasks();
   resize();
@@ -1329,10 +1361,12 @@ function finishJob(j,reply,follow) {
   if (activeSession.projectId) groupStates.set(app+':'+activeSession.projectId,true);
   const answer=message('assistant',final.text,final.files,j.steps);
   reply.replaceWith(answer);
-  historyRows=[...historyRows,{role:'user',...j.input},{role:'assistant',text:final.text,files:final.files,steps:j.steps}];
+  const turn=[{role:'user',...j.input},...(j.supplements || []).map(text=>({role:'user',text})),
+    {role:'assistant',text:final.text,files:final.files,steps:j.steps}];
+  historyRows=[...historyRows,...turn];
   rememberRows(draftKey(),historyRows);
   if (follow) { latest(); followImages(answer); }
-  input.value=drafts.get(draftKey()) || '';
+  input.value=[input.value,drafts.get(draftKey())].filter(Boolean).join('\n\n');
   attachments=fileDrafts.get(draftKey()) || [];
   renderFiles();
   const needsHistory=!j.base && !!j.id;
@@ -1343,9 +1377,9 @@ function finishJob(j,reply,follow) {
     // Some CLIs flush their transcript after the final event. Preserve the actual reply.
     request('read?'+new URLSearchParams({app,id})).then(({messages})=>{
       if (epoch!==readEpoch || stream || shown!==historyRows) return;
-      const last=messages.findLastIndex(m=>m.role==='user' && m.text===shown.at(-2).text);
+      const last=messages.findLastIndex(m=>m.role==='user' && m.text===turn[0].text);
       const prior=last<0?messages:messages.slice(0,last);
-      const merged=[...prior,...shown.slice(-2)];
+      const merged=[...prior,...turn];
       rememberRows(draftKey(),merged);
       if (nearBottom()) paintHistory(merged);
     }).catch(()=>{});
@@ -1368,11 +1402,11 @@ function failJob(j,error) {
     showSteps(partial,j.steps,j.state);
     reply?.replaceWith(partial);
   } else {
-    if (reply?.previousElementSibling?.matches('.user')) reply.previousElementSibling.remove();
+    if (!j.supplements?.length && reply?.previousElementSibling?.matches('.user')) reply.previousElementSibling.remove();
     reply?.remove();
   }
   byId('empty').hidden=!!id || !!j.partial;
-  input.value=j.input?.text || '';
+  input.value=input.value || j.input?.text || '';
   attachments=j.input?.files || [];
   renderFiles();
   setMessage('warning',j.error);
@@ -1404,7 +1438,7 @@ async function sendMessage(fork) {
   if (fork) payload.fork=true;
   if (!id) payload.projectId=project.value;
   const token=generation;
-  const j={job,app,id,row:activeSession,projectId:activeSession?.projectId || payload.projectId,base:historyRows,
+  const j={job,app,id,access:fullAccess?'full':'read',row:activeSession,projectId:activeSession?.projectId || payload.projectId,base:historyRows,
     title:text.trim().slice(0,56),input:{text,files},state:'running',started:Date.now(),sending:true};
   ++readEpoch;
   jobs.set(job,j);
@@ -1453,9 +1487,39 @@ async function sendMessage(fork) {
   }
 }
 
+async function steerJob() {
+  const j=stream;
+  if (!j || byId('steer').disabled) return;
+  const token=generation;
+  const payload={app:j.app,job:j.job,text:input.value,access:j.access};
+  j.delivering=true;
+  updateControls();
+  try {
+    if (payload.access==='full') payload.proof=await relayAccess.sign(payload,'steer');
+    if (token!==generation || j.stopping) return;
+    const result=await request('steer',payload,AbortSignal.timeout?.(40000));
+    if (token!==generation || !result.ok) return;
+    j.draft='';
+    if (stream===j) {
+      input.value='';
+      resize();
+      pollJob(j);
+    }
+    toast(j.app==='antigravity'?'已加入当前会话的队列':'已补发到 '+clients[j.app].name);
+  } catch (error) {
+    if (token!==generation) return;
+    if (error.code==='ACCESS_DENIED') { relayAccess.lock(j.app); syncAccess(); }
+    toast(error.message);
+  } finally {
+    j.delivering=false;
+    if (stream===j) updateControls();
+  }
+}
+byId('steer').onclick = steerJob;
 byId('compose').onsubmit = event => {
   event.preventDefault();
-  sendMessage(false);
+  if (stream) steerJob();
+  else sendMessage(false);
 };
 byId('fork').onclick = () => sendMessage(true);
 
@@ -1516,5 +1580,8 @@ setInterval(() => { if (authenticated && !document.hidden) {
   else syncTasks();
 } }, 3500);
 setInterval(() => { if (authenticated && online && !document.hidden) loadSessions(); }, 30000);
+setInterval(() => {
+  if (authenticated && online && !document.hidden && app==='claude' && !byId('quota-refresh').disabled) loadQuota();
+}, 60000);
 setInterval(() => { if (authenticated && online && !document.hidden) pollJob(stream); }, 650);
 status();

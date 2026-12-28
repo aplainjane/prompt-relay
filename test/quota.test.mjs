@@ -2,6 +2,24 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {cageQuota,codexQuota,gatewayQuota,agyQuota} from '../desktop/quota.mjs';
 
+test('Cage labels cached readings and never substitutes a check time for an observation',()=>{
+  const now=Math.floor(Date.now()/1000);
+  const account={id:'a',usage_status:'reported',usage_checked_at:now,
+    quota:{observed_at:now,five_hour:{used_percentage:12}}};
+  const body={default_account:'a',accounts:[account]};
+  assert.equal(cageQuota(body).rows[0].remaining,88);
+  assert.equal(cageQuota(body).stale,false);
+  assert.equal(cageQuota(body,true).stale,true);
+  account.quota.observed_at=now-7200;
+  assert.equal(cageQuota(body).stale,true);
+  assert.equal(cageQuota(body).observed,now-7200);
+  account.usage_status='cached';
+  account.quota.observed_at=now;
+  assert.equal(cageQuota(body).stale,true);
+  account.usage_status='identity_changed';
+  assert.deepEqual(cageQuota(body).rows,[]);
+});
+
 test('Cage uses only the selected account and distinguishes zero from unknown',()=>{
   const account={id:'a',email:'private',quota:{five_hour:{used_percentage:0},seven_day:{used_percentage:100,resets_at:1900000000}}};
   const q=cageQuota({default_account:'a',accounts:[{id:'b'},account]});

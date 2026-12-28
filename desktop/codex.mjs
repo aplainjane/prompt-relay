@@ -47,6 +47,25 @@ async function withServer(work, signal, full = false) {
   let requestId = 0;
   let activeTurn;
   let interruptTimer;
+  // Only next() reads stdout. Steering replies can arrive between tool events.
+  const steering=new Map();
+  function steer(text) {
+    if (!activeTurn || signal?.aborted || !child.stdin.writable) throw new Error('当前轮次已结束。');
+    const {threadId,turnId}=activeTurn;
+    const id=++requestId;
+    return new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>{
+        steering.delete(id);
+        reject(new Error('未收到 Codex 补发确认，请先查看会话记录。'));
+      },30000);
+      steering.set(id,result=>{
+        clearTimeout(timer);
+        if (result?.turnId===turnId) resolve();
+        else reject(new Error('Codex 未确认补发，当前轮次可能已结束。'));
+      });
+      write({id,method:'turn/steer',params:{threadId,expectedTurnId:turnId,input:[{type:'text',text}]}});
+    });
+  }
   function write(message) {
     child.stdin.write(JSON.stringify(message) + '\n');
   }
@@ -62,6 +81,11 @@ async function withServer(work, signal, full = false) {
       signal?.throwIfAborted();
       if (done) throw new Error('Codex 已退出或连接超时');
       const message = JSON.parse(value);
+      if (!message.method && steering.has(message.id)) {
+        steering.get(message.id)(message.result);
+        steering.delete(message.id);
+        continue;
+      }
       if (!message.method || message.id == null) return message;
       // Never forward local approval, credential or tool requests to the browser.
       write({ id: message.id, error: { code: -32601, message: 'Chat-only client' } });
@@ -86,8 +110,9 @@ async function withServer(work, signal, full = false) {
   try {
     await call('initialize', { clientInfo: { name: 'prompt_relay', version: '1.0' } });
     write({ method: 'initialized' });
-    return await work(call, next, workspace);
+    return await work(call, next, workspace, steer);
   } finally {
+    for (const settle of steering.values()) settle();
     signal?.removeEventListener('abort', cancel);
     clearTimeout(timer);
     clearTimeout(interruptTimer);
@@ -189,7 +214,7 @@ function busyThread() {
 
 export async function send(id, text, onDelta, signal, model = 'default', cwd, fork = false, access = 'read', images = [], effort, events) {
   const full = access === 'full';
-  return withServer(async (call, next, workspace) => {
+  return withServer(async (call, next, workspace, steer) => {
     const policy = { sandbox: full ? 'danger-full-access' : 'read-only', approvalPolicy: 'never' };
     const sandboxPolicy = full ? { type: 'dangerFullAccess' } : { type: 'readOnly', networkAccess: false };
     const original = id == null ? null : await checkThread(call, id);
@@ -219,6 +244,7 @@ export async function send(id, text, onDelta, signal, model = 'default', cwd, fo
       sandboxPolicy,
     });
     events?.stage('正在处理请求');
+    events?.steer?.(steer);
     let answer = '';
     const completed = [];
     const commentary = new Set();
@@ -246,6 +272,7 @@ export async function send(id, text, onDelta, signal, model = 'default', cwd, fo
         answer = params.item.text;
       }
       if (method === 'turn/completed') {
+        events?.steer?.(null);
         if (/retired|model.*(?:not supported|not found|unavailable)/i.test(params.turn.error?.message)) {
           throw new Error('此 Codex 模型已下线或当前账号不可用，请切换模型后重试。');
         }
