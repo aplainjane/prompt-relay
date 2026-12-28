@@ -1,3 +1,4 @@
+import { codexQuota, gatewayUsage } from './quota.mjs';
 import { codexOutputs } from './replies.mjs';
 import { spawn } from 'node:child_process';
 import { existsSync, readdirSync, statSync } from 'node:fs';
@@ -99,6 +100,12 @@ async function withServer(work, signal, full = false) {
 function visibleText(text) {
   return (text || '').replace(/<(environment_context|permissions instructions|system-reminder|developer_instructions|app-context|user_instructions)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
     .replace(/^# AGENTS\.md instructions[\s\S]*?<\/INSTRUCTIONS>\s*/i, '').trim();
+}
+
+export async function quota(signal) {
+  const gateway = await gatewayUsage(signal);
+  if (gateway) return gateway;
+  return withServer(async call => codexQuota(await call('account/rateLimits/read',null)),signal);
 }
 
 export async function models() {

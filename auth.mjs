@@ -61,5 +61,9 @@ export function accountStore(directory) {
     }
     return true;
   }
-  return { setup, authenticate };
+  async function verifyPassword(password) {
+    if (setup()) return false;
+    return authenticate({username:account.username, password});
+  }
+  return { setup, authenticate, verifyPassword };
 }

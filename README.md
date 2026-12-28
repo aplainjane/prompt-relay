@@ -31,6 +31,8 @@ Prompt Relay 把 **Codex、Claude Cage 和 Antigravity** 放进同一个网页�
 | Claude Cage | 虚拟机内的 Claude Code 会话，以及可接续的 Claude Desktop Code 记录 | 读取虚拟机内 Claude Code 提供的模型 |
 | Antigravity | 继续 CLI 会话，或带着桌面会话的近期上下文开始 CLI 分支 | 从 Antigravity CLI 返回的模型中选择 |
 
+点击聊天顶部的 **额度** 或 **余额**，查看当前客户端提供的剩余用量和重置时间。
+
 在输入框上方选择模型，旁边的 **推理强度** 会随模型更新。工作台在当前页面分别记住每个客户端的模型和各模型的强度。新建会话时可以指定项目，也可以直接点侧栏目录旁的 **＋**。
 
 ### 回复、图片和文档
@@ -49,6 +51,6 @@ Prompt Relay 把 **Codex、Claude Cage 和 Antigravity** 放进同一个网页�
 2. 在工作站打开 [本机入口](http://127.0.0.1:18444/)，使用一次性初始化码设置账号和密码。旧版用户用原访问密码完成升级。
 3. 在手机或 Mac 上打开[服务器入口](docs/deployment.md#访问)，用同一账号登录，看到“已连接”即可开始。
 
-这是面向个人的自托管工具。建议使用可信 HTTPS 连接，HTTP 入口仅适合可信局域网。Codex 默认只读，启用[完全访问](docs/deployment.md#codex-完全访问)后能在工作站上执行命令和修改文件。
+这是面向个人的自托管工具。建议使用可信 HTTPS 连接，HTTP 入口仅适合可信局域网。Codex 和 Claude Cage 默认只读。点击[完全访问](docs/deployment.md#完全访问)并再次输入登录密码后，就能让它们在工作站上执行命令和修改文件。
 
 [部署与账号管理](docs/deployment.md) · [附件保存位置](docs/deployment.md#模型和附件) · [会话接续说明](docs/deployment.md#项目与续聊)

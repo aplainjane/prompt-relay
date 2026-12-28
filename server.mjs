@@ -68,12 +68,17 @@ function loginCookie(id, seconds) {
   return '__Host-relay=' + id + '; Secure; HttpOnly; Path=/; SameSite=Strict; Max-Age=' + seconds;
 }
 
-async function login(ip, body, res) {
+function admitAttempt(ip, res) {
   const now = Date.now();
   const history = (attempts.get(ip) || []).filter(t => now - t < 600000);
   if (history.length >= 6) return fail(res,429,'尝试过于频繁，请稍后再试。');
   history.push(now);
   attempts.set(ip,history);
+  return true;
+}
+
+async function login(ip, body, res) {
+  if (!admitAttempt(ip,res)) return;
   if (!await auth.authenticate(body)) {
     const setup = auth.setup();
     const error = setup === 'new' ? '请检查初始化码、用户名和新密码。' :
@@ -236,13 +241,13 @@ async function handle(req,res) {
       return json(res,200,{ok:true});
     }
   }
-  const action = new Map([['GET /api/list','list'],['GET /api/read','read'],['POST /api/send','send'],
+  const action = new Map([['GET /api/quota','quota'],['GET /api/list','list'],['GET /api/read','read'],['POST /api/send','send'],
     ['POST /api/ticket','ticket'],['POST /api/unlock','unlock']]).get(method+' '+path);
   if (!action) return fail(res,404,'无此接口。');
   const authorizing = action === 'ticket' || action === 'unlock';
-  const app = authorizing ? 'codex' : action==='send'?body.app:url.searchParams.get('app');
+  const app = action === 'ticket' ? 'codex' : method === 'POST' ? body.app : url.searchParams.get('app');
   const access = action === 'send' && body.access !== undefined ? body.access : 'read';
-  if (!['read','full'].includes(access) || (access === 'full' && app !== 'codex')) {
+  if (!['read','full'].includes(access) || (access === 'full' && !['codex','claude'].includes(app))) {
     return fail(res,400,'权限参数无效。');
   }
   if (lan && (authorizing || access === 'full')) return fail(res,403,'完全访问仅限 HTTPS。');
@@ -250,6 +255,14 @@ async function handle(req,res) {
   const id = action==='send'?body.id:url.searchParams.get('id');
   if (!allowedApps.has(app) || (id!=null && (typeof id!=='string' || !id || id.length>140)) || (action==='read' && !id)) {
     return fail(res,400,'会话参数有误。');
+  }
+  if (action === 'unlock') {
+    if (!['codex','claude'].includes(app)) return fail(res,400,'此客户端不支持完全访问。');
+    if (!admitAttempt(ip,res)) return;
+    if (!await auth.verifyPassword(body.password)) return fail(res,403,'登录密码错误，请重新输入。');
+    if (sessions.get(token) !== session || session.expires <= Date.now()) return fail(res,401,'登录已过期。');
+    attempts.delete(ip);
+    body = {};
   }
   if (action==='send' && (typeof body.text!=='string' || !body.text.trim() || body.text.length>32000)) {
     return fail(res,400,'请发送 1 至 32000 个字符。');

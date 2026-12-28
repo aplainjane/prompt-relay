@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { win32 } from 'node:path';
-import { isCliEntry, resolveTurn, sharedDirectory } from '../desktop/claude.mjs';
+import { claudeTools, isCliEntry, resolveTurn, sharedDirectory } from '../desktop/claude.mjs';
 
 const cwd = '/d/work/alpha';
 const host = 'D:\\work\\alpha';
@@ -51,4 +51,14 @@ test('unregistered, ambiguous and escaping paths cannot be shared by a prompt', 
     assert.equal(sharedDirectory(guest, [here + '-other']), undefined);
     assert.equal(win32.relative(here, sharedDirectory(guest, [here])), '');
   }
+});
+
+test('only full mode enables the Cage computer server, keeping built-in tools off',()=>{
+  const full=claudeTools('full');
+  assert.equal(full[full.indexOf('--allowedTools')+1],'mcp__computer');
+  assert.equal(full[full.indexOf('--tools')+1],'');
+  assert.equal(full.includes('--safe-mode'),false);
+  assert.equal(full.includes('--strict-mcp-config'),false);
+  assert.equal(claudeTools('read').includes('--strict-mcp-config'),true);
+  assert.equal(claudeTools().includes('mcp__computer'),false);
 });

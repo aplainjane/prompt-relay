@@ -22,6 +22,20 @@ const busy = new Set();
 const listing = new Map();
 const guard = accessGuard();
 const catalogs = new Map();
+const quotas = new Map();
+
+function quota(app, client) {
+  const prior = quotas.get(app);
+  if (prior?.until > Date.now()) return prior.result;
+  const entry = {until:Infinity};
+  entry.result = client.quota(AbortSignal.timeout(app === 'antigravity' ? 42000 : 12000))
+    .then(data => ({...data, checked:Math.floor(Date.now()/1000)}))
+    .catch(() => ({rows:[], note:'客户端未能提供额度，请检查登录状态和网络。'}))
+    .finally(() => { entry.until = Date.now()+15000; });
+  quotas.set(app,entry);
+  return entry.result;
+}
+
 function models(client) {
   const current = catalogs.get(client);
   if (current?.until > Date.now()) return current.result;
@@ -57,12 +71,10 @@ async function respond(message, delta, signal) {
   const client = apps.get(app);
   if (!client) throw new Error('客户端无效');
   if (action === 'ticket') return guard.ticket(message.scope);
-  if (action === 'unlock') {
-    guard.verify(message);
-    return {ok:true};
-  }
+  if (action === 'unlock') return guard.unlock(message.scope,app);
   if (access === 'full') guard.verify(message);
   else if (access !== 'read' || message.proof != null) throw new Error('权限参数无效。');
+  if (action === 'quota') return quota(app,client);
   if (action === 'list') {
     const [data, choices] = await Promise.all([sessions(app), models(client)]);
     return {
@@ -97,6 +109,7 @@ async function respond(message, delta, signal) {
     const prepared = await prepare(text,message.files);
     signal.throwIfAborted();
     const answer = await client.send(id,prepared.text,delta,signal,options.model,cwd,fork,access,prepared.images,options.effort);
+    quotas.delete(app);
     try { remember(app,answer.id,prepared); } catch { console.warn('未能缓存附件。'); }
     if (!allowed.has(app)) allowed.set(app,new Set());
     allowed.get(app).add(answer.id);

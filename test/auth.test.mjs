@@ -16,6 +16,7 @@ test('only one setup can claim a fresh server, and a restart retains the account
   const dir = temporary(t);
   const store = accountStore(dir);
   assert.equal(store.setup(), 'new');
+  assert.equal(await store.verifyPassword('example'),false);
   const file = join(dir, 'setup-code.txt');
   const setupKey = readFileSync(file, 'utf8').trim();
   const login = { username: '测试', password: randomBytes(16).toString('hex') };
@@ -27,6 +28,8 @@ test('only one setup can claim a fresh server, and a restart retains the account
   assert.equal(readFileSync(join(dir,'auth.json'),'utf8').includes(login.password), false);
   const next = accountStore(dir);
   assert.equal(next.setup(), null);
+  assert.equal(await next.verifyPassword('wrong'),false);
+  assert.equal(await next.verifyPassword(login.password),true);
   assert.equal(await next.authenticate({ ...login, username:'other', setupKey }), false);
   assert.equal(await next.authenticate(login), true);
 });

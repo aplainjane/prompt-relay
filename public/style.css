@@ -143,6 +143,18 @@ select:disabled { cursor: default; opacity: 1; }
 #connection.online::before { background: #13936f; }
 #chat { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 header { flex: none; height: 64px; border-bottom: 1px solid var(--line); padding: 0 22px; gap: 14px; }
+#quota { font-size: 12px; font-weight: 600; white-space: nowrap; color: var(--accent); background: var(--soft); border-radius: 16px; padding: 6px 10px; }
+#quota.low { background: #ffeadb; color: #923a0d; }
+#quota-dialog { border-radius: 16px; }
+#quota-rows { display: grid; gap: 12px; }
+.quota-item { background: var(--wash); border-radius: 12px; padding: 14px; }
+.quota-head, .quota-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.quota-head strong { font-size: 16px; color: var(--accent); }
+.quota-item progress { display: block; width: 100%; height: 8px; margin-top: 8px; accent-color: var(--accent); }
+.quota-item small { display: block; margin-top: 8px; }
+#quota-note, #quota-dialog small { color: var(--muted); font-size: 12px; }
+#quota-refresh { color: var(--accent); }
+#quota-refresh svg { width: 15px; height: 15px; }
 #client { color: var(--accent); font-weight: 600; gap: 7px; flex: none; }
 .divider { color: #b8bdc1; }
 header h1 { font-weight: 500; font-size: 14px; flex: 1; }
@@ -292,6 +304,8 @@ dialog .side-head { padding: 12px 0; }
   #client { font-size: 12px; gap: 4px; }
   #client svg { width: 15px; }
   header h1 { font-size: 13px; }
+  #quota { padding: 6px 8px; }
+  #quota .extra { display: none; }
   #messages { padding: 0 17px; }
   #bottom { padding: 6px 12px calc(12px + env(safe-area-inset-bottom)); }
   #login { padding: 30px 22px; }
@@ -303,5 +317,9 @@ dialog .side-head { padding: 12px 0; }
   input, textarea { font-size: 16px; }
   .clients button { font-size: 12px; gap: 4px; padding: 8px 6px; }
   .clients { gap: 1px; }
+}
+@media (max-width: 410px) {
+  header .divider, #client svg { display: none; }
+  header button:not(#quota) { padding: 6px; }
 }
 @media (prefers-reduced-motion: reduce) { .streaming .text::after { animation: none; } }

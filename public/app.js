@@ -110,7 +110,7 @@ function setAccess(full) {
 
 byId('access-read').onclick = () => setAccess(false);
 byId('access-full').onclick = () => {
-  if (app !== 'codex' || fullAccess || stream || unlocking) return;
+  if (app === 'antigravity' || fullAccess || stream || unlocking) return;
   byId('access-insecure').hidden = secureAccess;
   byId('access-form').hidden = !secureAccess;
   byId('access-https').href = 'https://' + location.hostname + ':' + httpsPort + '/';
@@ -122,14 +122,14 @@ byId('access-cancel').onclick = () => accessDialog.close();
 accessDialog.onclose = () => { accessCode.value = ''; };
 byId('access-form').onsubmit = async event => {
   event.preventDefault();
-  if (!secureAccess || !accessDialog.open || app !== 'codex' || unlocking) return;
+  if (!secureAccess || !accessDialog.open || app === 'antigravity' || unlocking) return;
   unlocking = true;
   byId('access-confirm').disabled = true;
   setMessage('access-error', '');
   const selected = project.value;
   try {
     if (typeof relayAccess === 'undefined') throw new Error('授权组件未加载，请刷新页面。');
-    const result = relayAccess.unlock(accessCode.value.replace(/[\s-]/g, ''));
+    const result = relayAccess.unlock(accessCode.value, app);
     accessCode.value = '';
     await result;
     // Closing the dialog or changing projects invalidates a pending unlock.
@@ -189,6 +189,9 @@ function setOnline(value) {
 
 function lock(reason = '') {
   authenticated = false;
+  quotaEpoch++;
+  byId('quota-dialog').close();
+  showQuota(null);
   setAccess(false);
   statusEpoch++;
   readEpoch++;
@@ -363,7 +366,14 @@ function clientButtons(container, active, choose) {
 function setClient(key) {
   app = key;
   if (byId('model').dataset.app !== app) renderModels([]);
-  byId('access').hidden = app !== 'codex';
+  byId('access').hidden = app === 'antigravity';
+  const cage = app === 'claude';
+  byId('access').setAttribute('aria-label', clients[app].name + ' 权限');
+  byId('access-full').title = cage ? '允许 Claude 使用 Cage 的 computer 主机工具' : '允许 Codex 执行命令、联网和修改文件';
+  byId('access-title').textContent = clients[app].name + ' 完全访问';
+  byId('access-description').textContent = cage
+    ? '允许 Claude 通过 Cage 的 computer 工具在 Windows 上执行命令、读写文件和使用 SSH。请只发送可信指令。'
+    : '允许 Codex 在工作站上执行命令、联网和读写文件，范围不限于项目目录，也不会逐项请求审批。';
   byId('workspace').dataset.app = app;
   const client = clients[app];
   byId('client').replaceChildren(icon(client.icon), client.name);
@@ -376,6 +386,68 @@ function setClient(key) {
     });
   }
 }
+
+let quotaEpoch = 0;
+const quotaDate = seconds => new Date(seconds * 1000).toLocaleString('zh-CN',
+  {month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false});
+function showQuota(data) {
+  const rows = data?.rows || [];
+  const button = byId('quota');
+  const box = byId('quota-rows');
+  const now = Date.now()/1000;
+  const live = rows.filter(r => !r.reset || r.reset > now);
+  const percent = live.filter(r => r.unit === '%');
+  button.classList.toggle('low', percent.some(r => r.remaining <= 10));
+  button.textContent = live.length && !percent.length ? '余额' : '额度';
+  if (percent.length) {
+    const brief = r => r.label.replace(' 小时','h').replace(' 天','d') + ' ' + r.remaining + '%';
+    button.textContent = percent[0].label.length <= 6 ? brief(percent[0]) : '额度';
+    if (percent.length > 1 && percent[1].label.length <= 6) button.append(node('span','extra',brief(percent[1])));
+  }
+  byId('quota-title').textContent = clients[app].name + ' 剩余额度';
+  byId('quota-note').textContent = data?.note || '';
+  const timestamp = data?.observed || data?.checked;
+  byId('quota-time').textContent = timestamp ? (data.observed ? '上报于 ' : '查询于 ') + quotaDate(timestamp) : '';
+  box.replaceChildren();
+  if (!rows.length) box.textContent = data ? '暂无额度数据' : '正在查询…';
+  for (const row of rows) {
+    const item = node('div','quota-item');
+    const head = node('div','quota-head');
+    const expired = row.reset && row.reset <= now;
+    const value = row.unit === '%' ? row.remaining+'%' :
+      row.remaining.toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:4})+' USD';
+    head.append(node('span','',row.label),node('strong','',expired ? '等待更新' : value));
+    item.append(head);
+    if (row.unit === '%' && !expired) {
+      const bar = node('progress');
+      bar.max = 100;
+      bar.value = row.remaining;
+      bar.setAttribute('aria-label',row.label+'剩余');
+      item.append(bar);
+    }
+    if (row.reset) item.append(node('small','',quotaDate(row.reset) + (expired ? ' 已过重置时间' : ' 重置')));
+    box.append(item);
+  }
+}
+async function loadQuota(clear = false) {
+  const epoch = ++quotaEpoch;
+  if (clear) showQuota(null);
+  byId('quota-refresh').disabled = true;
+  try {
+    const data = await request('quota?app='+app);
+    if (epoch === quotaEpoch) showQuota(data);
+  } catch (err) {
+    if (epoch === quotaEpoch) showQuota({note:err.message});
+  } finally {
+    if (epoch === quotaEpoch) byId('quota-refresh').disabled = false;
+  }
+}
+byId('quota').onclick = () => {
+  byId('quota-dialog').showModal();
+  if (!byId('quota-refresh').disabled) loadQuota();
+};
+byId('quota-close').onclick = () => byId('quota-dialog').close();
+byId('quota-refresh').onclick = () => loadQuota();
 
 function renderModels(models) {
   availableModels = models;
@@ -431,7 +503,6 @@ function showProjectPath() {
 }
 
 function renderProjects() {
-  const previous = project.value;
   const all = new Map(projects.map(item => [item.id, item]));
   for (const row of sessions) {
     if (row.projectId && !all.has(row.projectId)) {
@@ -449,7 +520,6 @@ function renderProjects() {
     projectOptions(project, projects, defaultId ? '' : placeholder, projectChoices.get(app), defaultId);
   }
   byId('project-lock').hidden = id === null;
-  if (fullAccess && previous !== project.value) setAccess(false);
   project.disabled = id !== null || Boolean(stream) || loadingProjects;
   showProjectPath();
 }
@@ -541,6 +611,8 @@ function renderList(target = false) {
 }
 
 async function loadSessions() {
+  loadQuota(byId('quota').dataset.app !== app);
+  byId('quota').dataset.app = app;
   const epoch = ++listEpoch;
   loadingProjects = true;
   renderProjects();
@@ -787,7 +859,7 @@ function draftKey() {
 
 async function selectChat(key, row = null, extra = '', files = []) {
   if (stream) return;
-  setAccess(false);
+  if (app !== key) setAccess(false);
   const epoch = ++readEpoch;
   drawer(false);
   if (input.value) drafts.set(draftKey(), input.value);
@@ -986,7 +1058,7 @@ async function sendMessage(fork) {
     if (fork) payload.fork = true;
     if (id === null) payload.projectId = project.value;
     if (fullAccess) {
-      if (app !== 'codex' || !secureAccess || !relayAccess.enabled()) {
+      if (app === 'antigravity' || !secureAccess || !relayAccess.enabled()) {
         setAccess(false);
         throw new Error('完全访问授权已过期，消息未发送。');
       }
@@ -1063,7 +1135,6 @@ input.onkeydown = event => {
 byId('stop').onclick = () => stream?.abort();
 byId('search').oninput = () => renderList();
 project.onchange = () => {
-  setAccess(false);
   projectChoices.set(app, project.value);
   showProjectPath();
   checkSize();

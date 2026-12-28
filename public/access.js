@@ -19,15 +19,14 @@ const relayAccess = (() => {
     return { nonce, mac };
   }
 
-  async function unlock(value) {
+  async function unlock(password, app) {
     lock();
     const current = revision;
-    const code = value.toLowerCase().replace(/[\s-]/g, '');
-    if (!/^[a-f0-9]{24}$/.test(code)) throw new Error('请输入 24 位本机授权码。');
     if (!window.isSecureContext || !crypto.subtle) throw new Error('请从可信 HTTPS 入口授权。');
-    const candidate = await crypto.subtle.importKey('raw', encode(code), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-    const result = await request('unlock', { proof: await proof(candidate, ['unlock']) });
-    if (!result.ok || current !== revision) throw new Error('授权已取消。');
+    const result = await request('unlock', { app, password });
+    if (!/^[a-f0-9]{64}$/.test(result.key)) throw new Error('授权失败，请重新验证。');
+    const candidate = await crypto.subtle.importKey('raw', encode(result.key), { name:'HMAC', hash:'SHA-256' }, false, ['sign']);
+    if (current !== revision) throw new Error('授权已取消。');
     key = candidate;
   }
 

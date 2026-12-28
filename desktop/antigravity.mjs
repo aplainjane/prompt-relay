@@ -1,3 +1,4 @@
+import {agyQuota} from './quota.mjs';
 import {replyFiles} from './replies.mjs';
 import {execFile, spawn} from 'node:child_process';
 import {promisify} from 'node:util';
@@ -124,6 +125,16 @@ function executable() {
   const binary = process.env.AGY_EXE || bundledBinary;
   if (!isAbsolute(binary)) throw new Error('请将 AGY_EXE 设置为 agy.exe 的绝对路径');
   return binary;
+}
+
+export async function quota(signal) {
+  try {
+    const {stdout} = await promisify(execFile)(executable(),['usage','--json'],{windowsHide:true,signal,timeout:40000});
+    return agyQuota(JSON.parse(stdout));
+  } catch (e) {
+    if (/please sign in/i.test(e.stderr)) return {rows:[],note:'请在 Windows 上登录 Antigravity CLI 后刷新。'};
+    throw e;
+  }
 }
 
 export async function models() {

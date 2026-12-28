@@ -1,3 +1,4 @@
+import { cageQuota } from './quota.mjs';
 import { replyFiles } from './replies.mjs';
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -335,6 +336,12 @@ export function resolveTurn({ sessions, hosts, loggedIn }, id, cwd) {
   return { expected, host, options: [id ? '--resume' : '--session-id', expected] };
 }
 
+export async function quota(signal) {
+  const {data} = await query(['agent','request','GET','/api/claude-accounts'],signal);
+  if (data?.http_status !== 200) throw new Error();
+  return cageQuota(data.body);
+}
+
 export async function models() {
   // Initialize the CLI's control channel without creating a chat or sending a prompt.
   const child = spawn(executable(), ['claude','--print','--safe-mode','--disable-slash-commands',
@@ -363,13 +370,24 @@ export async function models() {
   return ['Sonnet', 'Opus', 'Haiku', 'Fable'].map(label => ({ id: label.toLowerCase(), label: 'Claude ' + label }));
 }
 
+// Cage registers its host bridge in the Claude user profile. Safe mode excludes it.
+// Keep built-in tools off and grant only the computer MCP server on signed turns.
+export function claudeTools(access) {
+  const mode = access === 'full'
+    ? ['--setting-sources','user','--settings',JSON.stringify({
+        disableAllHooks:true, env:{CLAUDE_CODE_DISABLE_CLAUDE_AI_MCP:'1'},
+      }), '--allowedTools','mcp__computer']
+    : ['--safe-mode','--strict-mcp-config'];
+  return [...mode,'--disable-slash-commands','--tools','','--permission-mode','dontAsk',
+    '--permission-prompts','none','--no-chrome'];
+}
+
 export async function send(id, text, onDelta, signal, model = 'default', cwd, fork, access, images = [], effort) {
   if (typeof text !== 'string' || !text.trim()) throw new Error('请输入消息');
   const { expected, host, options } = resolveTurn(await inventory(signal), id, cwd);
   const args = [
-    'claude', '--print', '--safe-mode', '--disable-slash-commands', '--strict-mcp-config',
-    '--tools', '', '--permission-mode', 'dontAsk', '--permission-prompts', 'none',
-    '--no-chrome', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
+    'claude', '--print', ...claudeTools(access),
+    '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
     ...options,
   ];
   if (model !== 'default') args.push('--model', model);
@@ -400,6 +418,10 @@ export async function send(id, text, onDelta, signal, model = 'default', cwd, fo
       let event;
       try { event = JSON.parse(line); } catch { continue; }
       if (event.parent_tool_use_id || event.session_id !== expected) continue;
+      if (access === 'full' && event.type === 'system' && event.subtype === 'init' &&
+          Array.isArray(event.mcp_servers) && !event.mcp_servers.some(s => s.name === 'computer' && s.status === 'connected')) {
+        throw new Error('Claude Cage 未连接 computer 工具，请检查 Cage 主机工具是否开启，再刷新会话。');
+      }
       if (event.type === 'assistant' && Array.isArray(event.message?.content)) replyFiles(event.message.content,files);
       if (event.type === 'result') result = event;
       const delta = event.event?.delta;
