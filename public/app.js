@@ -105,7 +105,7 @@ function cached(path, ttl=0) {
 }
 function rememberRows(key,rows,cursor=historyCursor) {
   histories.delete(key);
-  histories.set(key,{rows,cursor,at:Date.now()});
+  histories.set(key,{rows,cursor,context:currentContext,at:Date.now()});
   let total=0;
   for (const [k,entry] of [...histories].reverse()) {
     total+=entry.rows.reduce((n,r)=>n+r.text.length+(r.files || []).reduce((s,f)=>s+f.data.length,0),0);
@@ -120,6 +120,37 @@ let sessions = [];
 let projects = [];
 let activeSession = null;
 let historyRows = [];
+let currentContext;
+const contextMeter=byId('context');
+function showContext(value) {
+  const known=Number.isSafeInteger(value?.used) && value.used>=0;
+  currentContext=known ? value : undefined;
+  const hasLimit=known && Number.isSafeInteger(value.limit) && value.limit>0;
+  const percent=hasLimit ? Math.min(100,value.used/value.limit*100) : 0;
+  const ratio=percent>0 && percent<1 ? '<1%' : Math.floor(percent)+'%';
+  const format=n=>n.toLocaleString('en-US');
+  const compact=n=>n>=1000000 ? +(n/1000000).toFixed(1)+'M' : n>=1000 ? +(n/1000).toFixed(1)+'k' : String(n);
+  const approx=known && value.estimated ? '约' : '';
+  contextMeter.dataset.level=!hasLimit?'unknown':percent>=95?'critical':percent>=80?'high':'normal';
+  contextMeter.style.setProperty('--fill',percent+'%');
+  byId('context-label').textContent=known ? (approx?'≈':'')+(hasLimit?ratio:compact(value.used)) : '—';
+  let counts=known ? '已用'+approx+' '+format(value.used) : '';
+  if (hasLimit) counts+=' / '+format(value.limit)+' tokens（'+ratio+'）\n剩余'+approx+' '+format(Math.max(0,value.limit-value.used))+' tokens';
+  else if (known) counts+=' tokens · 上限未知';
+  const note=known ? (approx?'按最近一次模型调用估算，含缓存。':'按客户端最近一次上报的用量计算。') :
+    (!id && !stream ? '发送消息后显示客户端上报的用量。' : '客户端暂未提供这条会话的用量。');
+  byId('context-counts').textContent=counts;
+  byId('context-note').textContent=note;
+  const summary=contextMeter.querySelector('summary');
+  summary.title='会话上下文 · '+(counts || note);
+  summary.setAttribute('aria-label',summary.title);
+}
+document.addEventListener('click',event=>{
+  if (!contextMeter.contains(event.target)) contextMeter.open=false;
+});
+document.addEventListener('keydown',event=>{
+  if (event.key==='Escape') contextMeter.open=false;
+});
 let firstRow = 0;
 let historyCursor=null, pageRequest=null;
 let destination = '';
@@ -365,6 +396,8 @@ function lock(reason = '') {
   projectFilters.clear();
   renderProjects();
   historyRows = [];
+  contextMeter.open=false;
+  showContext();
   historyCursor=null;
   pageRequest=null;
   targetRows = [];
@@ -1348,6 +1381,8 @@ async function selectChat(key, row = null, extra = '', files = [], task = null) 
   }
   bindDraft(currentKey());
   const stored=histories.get(draft);
+  contextMeter.open=false;
+  showContext(stream?.context ?? stream?.previousContext ?? stored?.context);
   // A finished job may already be the last turn in the local history.
   // Do not append its replay to the same messages while fetching the transcript.
   const base=stream?.base || (stream?.state==='done' ? [] : stored?.rows);
@@ -1370,6 +1405,7 @@ async function selectChat(key, row = null, extra = '', files = [], task = null) 
   try {
     const data=await request('read?'+new URLSearchParams({app,id}));
     if (epoch!==readEpoch || stream) return;
+    showContext(data.context);
     rememberRows(draft,data.messages,data.nextCursor || null);
     if (!stored || nearBottom()) paintHistory(data.messages,data.nextCursor);
   } catch(error) {
@@ -1653,6 +1689,8 @@ async function hydrateJob(j) {
       !j.supplements?.includes(r.text));
     j.base=pending ? rows.slice(0,index) : rows;
     j.cursor=page.nextCursor;
+    j.previousContext=page.context;
+    showContext(j.context ?? j.previousContext);
     const follow=nearBottom(), position=chat.scrollTop, height=chat.scrollHeight;
     paintHistory(j.base,j.cursor);
     mountJob(j);
@@ -1677,6 +1715,7 @@ async function pollJob(j) {
     if (data.job!==j.job) throw new Error('任务编号不一致。');
     const first=!j.input;
     Object.assign(j,data,{painted:data.version});
+    if (j.context) showContext(j.context);
     const follow=nearBottom();
     const box=byId('messages');
     const reply=box.querySelector('.streaming');
@@ -1738,7 +1777,7 @@ function finishJob(j,reply,follow) {
   releaseJob(j);
   if (needsHistory) {
     // Some CLIs flush their transcript after the final event. Preserve the actual reply.
-    request('read?'+new URLSearchParams({app,id})).then(({messages,nextCursor})=>{
+    request('read?'+new URLSearchParams({app,id})).then(({messages,nextCursor,context})=>{
       if (epoch!==readEpoch || stream || shown!==historyRows) return;
       const existing=messages.findLastIndex(m=>m.role==='assistant' && m.text.trim()===final.text.trim());
       let merged;
@@ -1758,6 +1797,8 @@ function finishJob(j,reply,follow) {
           merged.splice(next<0?messages.length:next,0,turn.at(-1));
         }
       }
+      // An unflushed transcript can still report the previous turn's usage.
+      if (context && (!j.context || (existing>=0 && existing<messages.length-1))) showContext(context);
       rememberRows(draftKey(),merged,nextCursor || null);
       if (nearBottom()) paintHistory(merged,nextCursor);
     }).catch(()=>{});
@@ -1822,7 +1863,7 @@ async function sendMessage(fork) {
   if (!id) payload.projectId=project.value;
   const token=generation;
   const j={job,app,id,access:fullAccess?'full':'read',model:payload.model,effort:payload.effort,row:activeSession,projectId:activeSession?.projectId || payload.projectId,base:historyRows,cursor:historyCursor,
-    title:text.trim().slice(0,56),input:{text,files},state:'running',started:Date.now(),sending:true};
+    previousContext:currentContext,title:text.trim().slice(0,56),input:{text,files},state:'running',started:Date.now(),sending:true};
   ++readEpoch;
   jobs.set(job,j);
   stream=j;

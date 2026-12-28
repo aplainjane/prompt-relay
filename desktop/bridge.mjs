@@ -128,7 +128,7 @@ async function respond(message, delta, signal) {
     return tasks.start({...message,text:display(text)},async (events,jobSignal)=>{
       try {
         return await execute(message,value=>events.delta(display(value)),jobSignal,{
-          stage:value=>events.stage(display(value)),thread:events.thread,steer:events.steer,
+          stage:value=>events.stage(display(value)),thread:events.thread,steer:events.steer,context:events.context,
         });
       } catch(e) { throw safeError(e); }
     });
@@ -149,7 +149,7 @@ async function execute(message,delta,signal,events) {
     const page=await client.readPage(id,message.cursor,signal);
     const rows=restore(app,id,page.messages).filter(m=>['user','assistant'].includes(m.role))
       .map(m=>({role:m.role,text:display(m.text),files:m.files,steps:m.steps?.map(display)}));
-    return {messages:tasks.annotate(message,rows),nextCursor:page.nextCursor};
+    return {messages:tasks.annotate(message,rows),nextCursor:page.nextCursor,context:page.context};
   }
   if (typeof text !== 'string' || !text.trim() || text.length > 32000) throw new Error('消息格式或长度有误');
   if ((id != null && projectId != null) || (fork && (app !== 'codex' || !id || fork !== true))) {

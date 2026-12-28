@@ -41,19 +41,23 @@ test('a second login for the same owner can follow a task and recover the comple
   const other={owner:msg.owner,scope:'second',job:msg.job,action:'job'};
   store.start(msg,async events=>{
     events.stage('working');
+    events.context({used:15,limit:100});
     events.delta('partial answer');
     await done.promise;
+    events.context({used:22,limit:100});
     return {id:msg.id,text:'finished',files:[{data:'not-persisted'}]};
   });
   await setImmediate();
   assert.equal(store.query(other).partial,'partial answer');
   assert.equal(store.query(other).effort,'high');
   assert.equal(store.query(other).stage,'working');
+  assert.deepEqual(store.query(other).context,{used:15,limit:100});
   assert.throws(()=>store.query({...other,owner:'another account'}));
   done.resolve();
   await setImmediate();
   const restarted=jobStore(dir);
   assert.equal(restarted.query(other).result.text,'finished');
+  assert.deepEqual(restarted.query(other).context,{used:22,limit:100});
   assert.equal(restarted.query({...other,action:'jobs'}).jobs.length,1);
   const history=restarted.annotate(msg,[{role:'assistant',text:'finished'}]);
   assert.equal(history[0].steps.at(-1),'working');

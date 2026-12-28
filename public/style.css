@@ -309,7 +309,7 @@ article { margin: 25px 0; overflow-wrap: anywhere; }
 #compose {
   position: relative;
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
   align-items: end;
   gap: 8px;
   padding: 10px;
@@ -341,7 +341,36 @@ article { margin: 25px 0; overflow-wrap: anywhere; }
 textarea { font-size: 15px; resize: none; line-height: 24px; min-height: 36px; padding: 6px 0; max-height: min(28dvh,240px); }
 #compose > button { background: var(--accent); border-radius: 50%; width: 36px; min-height: 36px; }
 #compose > button:hover { filter: brightness(.9); }
-#compose.running { grid-template-columns: auto minmax(0, 1fr) auto auto; }
+#compose.running { grid-template-columns: auto minmax(0, 1fr) auto auto auto; }
+#context { --meter: var(--accent); font-variant-numeric: tabular-nums; }
+#context[data-level=high] { --meter: #ad6506; }
+#context[data-level=critical] { --meter: #c13230; }
+#context summary {
+  display: flex; align-items: center; gap: 5px; min-height: 36px; padding: 0 5px;
+  cursor: pointer; list-style: none; border-radius: 10px; font-size: 12px; color: var(--muted);
+}
+#context summary::-webkit-details-marker { display: none; }
+#context summary:hover, #context[open] summary { background: var(--wash); }
+#context summary:focus-visible { outline: 2px solid var(--accent); }
+#context-ring {
+  width: 16px; height: 16px; border-radius: 50%;
+  background: radial-gradient(closest-side, white 66%, transparent 70%),
+    conic-gradient(var(--meter) var(--fill, 0%), var(--line) 0);
+}
+#context[data-level=unknown] #context-ring { background: none; border: 2px dotted #a3abb0; }
+#context-info {
+  position: absolute; right: 8px; bottom: calc(100% + 7px); z-index: 4; padding: 12px 15px;
+  width: min(272px, 95%); background: white; border: 1px solid var(--line); border-radius: 13px;
+  box-shadow: 0 6px 24px #14242a1a; font-size: 13px; text-align: left;
+}
+#context-counts { white-space: pre-line; margin: 4px 0; }
+#context-note { color: var(--muted); font-size: 12px; }
+@media (max-width: 440px) {
+  #context summary { padding: 0 3px; }
+}
+@media (max-width: 374px) {
+  #compose.running #context-label { display: none; }
+}
 #compose #steer { width: auto; border-radius: 18px; padding: 0 13px; font-size: 13px; }
 #compose #stop { background: var(--ink); }
 .supplement small { color: var(--muted); margin-bottom: 4px; }

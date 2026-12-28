@@ -39,6 +39,8 @@ Prompt Relay is a self-hosted web workspace for **Codex, Claude Cage, and Antigr
 
 Choose a project for a new conversation or press **＋** next to a folder. Your account syncs the selected model for each client and the reasoning effort for each model across devices. Open the quota or balance panel to see remaining usage and reset times. In Claude Cage, **Refresh** requests a new reading for the default account.
 
+Tap the ring beside Send to see how much context the conversation has used and how much remains. A ≈ marks an estimate. If the client omits the window size, Relay shows the token count alone.
+
 ### Slash commands
 
 Type `/` at the start of a message. Tap an option or use the arrow keys and Enter. Press Esc to dismiss. Try `/model`, `/effort` or `/rename`. Relay loads shortcuts in the background at sign-in and checks for project skills when you switch folders. Add any arguments before sending a skill.

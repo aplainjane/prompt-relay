@@ -1,4 +1,5 @@
 import {agyQuota} from './quota.mjs';
+import {agyUsage,windowUsage} from './context.mjs';
 import {slash,agySkills} from './commands.mjs';
 import {replyFiles} from './replies.mjs';
 import {execFile, spawn} from 'node:child_process';
@@ -60,7 +61,7 @@ async function history(file, firstOnly=false, before=Infinity) {
   const stream=createReadStream(file,{encoding:'utf8'});
   const lines=createInterface({input:stream,crlfDelay:Infinity});
   const messages=[];
-  let size=0,count=0;
+  let size=0,count=0,context;
   try {
     for await (const line of lines) {
       let item;
@@ -71,6 +72,7 @@ async function history(file, firstOnly=false, before=Infinity) {
         text=/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/.exec(item.content)?.[1] ??
           item.content.replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/g,'');
       } else if (item.type==='PLANNER_RESPONSE' && item.source==='MODEL') {
+        if (!firstOnly && before===Infinity) context=agyUsage(item);
         role='assistant';
         const blocks = Array.isArray(item.content) ? item.content : [];
         text=typeof item.content==='string' ? item.content : blocks.filter(b=>b?.type==='text').map(b=>b.text).join('\n');
@@ -98,7 +100,7 @@ async function history(file, firstOnly=false, before=Infinity) {
     lines.close();
     stream.destroy();
   }
-  return {messages,nextCursor:count>messages.length ? String(count-messages.length) : null};
+  return {messages,nextCursor:count>messages.length ? String(count-messages.length) : null,context};
 }
 export async function list() {
   const sessions=[];
@@ -222,6 +224,8 @@ async function sendImages({cwd,signal,model,session,text,images,onDelta,effort,e
         continue;
       }
       const update = event.params?.update;
+      if (method==='session/prompt' && event.params?.sessionId===params.sessionId &&
+          update?.sessionUpdate==='usage_update') events?.context?.(windowUsage(update.used,update.size));
       if (method==='session/prompt' && event.params?.sessionId===params.sessionId &&
           ['tool_call','tool_call_update'].includes(update?.sessionUpdate)) events?.stage('工具 · '+(update.kind || '操作')+' · '+(update.status || '进行中'));
       if (method === 'session/prompt' && event.params?.sessionId === params.sessionId &&
@@ -359,6 +363,9 @@ async function sendTurn(id,text,onDelta,signal,model,cwd,images,effort,events,ac
     try {event=JSON.parse(line);} catch {continue;}
     if (event.event==='tool_call') events?.stage('调用 · '+(event.name || '工具'));
     if (event.event==='tool_result') events?.stage('工具执行完成');
+    if (event.event==='step_update' && event.step_update?.step_type==='agent_response') {
+      events?.context?.(agyUsage(event.step_update.usage));
+    }
     if (event.event==='result') result=event.result;
   }
   signal.throwIfAborted();

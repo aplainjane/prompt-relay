@@ -6,7 +6,7 @@ import {join} from 'node:path';
 export function jobStore(directory) {
   const jobs = new Map();
   const summary = j => ({job:j.job,app:j.app,id:j.id,thread:j.thread,projectId:j.projectId,
-    model:j.model,effort:j.effort,
+    model:j.model,effort:j.effort,context:j.context,
     access:j.access,steerable:Boolean(j.receive && !j.ctrl.signal.aborted && j.state==='running'),
     title:j.text.slice(0,60),started:j.started,state:j.state,version:j.version,stage:j.steps.at(-1)});
   function prune() {
@@ -83,6 +83,11 @@ export function jobStore(directory) {
         j.version++;
       },
       thread(value) { j.thread=value; j.version++; },
+      context(value) {
+        if (!value) return;
+        j.context=value;
+        j.version++;
+      },
       steer(receive) { j.receive=receive; j.version++; },
     };
     const timer=setTimeout(()=>ctrl.abort('timeout'), 2*3600000);

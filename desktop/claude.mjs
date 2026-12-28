@@ -1,4 +1,5 @@
 import { cageQuota } from './quota.mjs';
+import { claudeUsage } from './context.mjs';
 import { claudeCommands, slash } from './commands.mjs';
 import { replyFiles } from './replies.mjs';
 import { execFile, spawn } from 'node:child_process';
@@ -10,6 +11,10 @@ import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 
 const execute = promisify(execFile);
+const modelWindows = new Map();
+function rememberWindow(model,limit) {
+  if (typeof model==='string' && model && Number.isSafeInteger(limit) && limit>0) modelWindows.set(model,limit);
+}
 const loginHint = '请在电脑上运行 cage login，完成 Claude Code 授权后刷新。';
 let needsLogin = false;
 export function notice() { return needsLogin ? loginHint : ''; }
@@ -29,9 +34,10 @@ export async function inCage(isCliEntry) {
   const [mode, selected, id, cursor] = process.argv.slice(1);
   const before=cursor ? Number(cursor) : Infinity;
   const messages=[],seen=new Set();
+  let lastUsage;
   let bytes=0,count=0;
   function page() {
-    return {messages,nextCursor:count>messages.length ? String(count-messages.length) : null};
+    return {messages,nextCursor:count>messages.length ? String(count-messages.length) : null,lastUsage};
   }
   const newTitle=mode==='rename' ? JSON.parse(fs.readFileSync(0,'utf8')).title : null;
   if (mode==='rename' && (!id || typeof newTitle!=='string' || !newTitle.trim() ||
@@ -70,6 +76,13 @@ export async function inCage(isCliEntry) {
         let entry;
         try { entry = JSON.parse(line); } catch { continue; }
         if (entry.sessionId !== uuid) continue;
+        if (mode==='read' && !cursor && uuid===id && !entry.parent_tool_use_id && !entry.isSidechain) {
+          if (entry.subtype==='compact_boundary') lastUsage=undefined;
+          if (entry.type==='assistant' && entry.message?.usage && !entry.isApiErrorMessage &&
+              entry.message.model!=='<synthetic>') {
+            lastUsage={model:entry.message.model,usage:entry.message.usage};
+          }
+        }
         if (!linked && !title && entry.type === 'user' && !isCliEntry(entry.entrypoint)) return;
         const text = textOf(entry);
         if (!text) continue;
@@ -414,9 +427,10 @@ export async function read(id) {
 export async function readPage(id,cursor,signal) {
   if (!id) throw new Error('请选择 Claude Cage 会话');
   if (cursor && !/^[1-9]\d{0,11}$/.test(cursor)) throw new Error('历史分页参数有误。');
-  const { messages,nextCursor } = await guest('read', id, await profile(signal),signal,cursor);
+  const { messages,nextCursor,lastUsage } = await guest('read', id, await profile(signal),signal,cursor);
   if (!Array.isArray(messages)) throw new Error('Claude Cage 会话不可用');
-  return {messages:messages.map(({blocks,...row}) => blocks?.length ? {...row, files:replyFiles(blocks)} : row),nextCursor};
+  return {messages:messages.map(({blocks,...row}) => blocks?.length ? {...row, files:replyFiles(blocks)} : row),nextCursor,
+    context:claudeUsage(lastUsage?.usage,modelWindows.get(lastUsage?.model))};
 }
 
 export function resolveTurn({ sessions, hosts, loggedIn }, id, cwd) {
@@ -449,7 +463,7 @@ export async function quota(signal, force = false) {
   return cageQuota(body,true);
 }
 
-async function initialize(host,signal) {
+async function initialize(host,signal,onModels) {
   // Initialize the CLI's control channel without creating a chat or sending a prompt.
   const mode=host ? ['--setting-sources','user,project','--settings',JSON.stringify({disableAllHooks:true,
     env:{CLAUDE_CODE_DISABLE_CLAUDE_AI_MCP:'1'}})] : ['--safe-mode'];
@@ -460,28 +474,48 @@ async function initialize(host,signal) {
   const lines = createInterface({ input:child.stdout, crlfDelay:Infinity });
   child.on('error', () => lines.close());
   child.stdin.on('error', () => child.kill());
-  child.stdin.end(JSON.stringify({ type:'control_request', request_id:'relay-models',
+  child.stdin.write(JSON.stringify({ type:'control_request', request_id:'relay-models',
     request:{ subtype:'initialize' } }) + '\n');
+  let catalog,windowTimer;
   try {
     for await (const line of lines) {
       let event;
       try { event = JSON.parse(line); } catch { continue; }
+      if (event.type==='control_response' && event.response?.request_id==='relay-window') {
+        const info=event.response.response;
+        rememberWindow(info?.model,info?.maxTokens);
+        break;
+      }
       const rows = event.response?.response?.models;
       if (event.type === 'control_response' && Array.isArray(rows) && rows.length) {
         const commands=event.response.response.commands || [];
-        return {commands:claudeCommands(commands,host ? commands : []),
+        catalog={commands:claudeCommands(commands,host ? commands : []),
           models:rows.map(m => ({ id:m.value, label:m.value === 'default' ? '默认模型' : m.displayName,
             efforts:m.supportsEffort ? m.supportedEffortLevels : [] }))};
+        if (!onModels) break;
+        onModels(catalog.models);
+        // Ask the existing safe-mode process for its own model's window only.
+        // No session resume, additional model turn or hard-coded model sizes.
+        windowTimer=setTimeout(()=>lines.close(),4500);
+        child.stdin.end(JSON.stringify({type:'control_request',request_id:'relay-window',
+          request:{subtype:'get_context_usage'}})+'\n');
       }
     }
   } finally {
+    clearTimeout(windowTimer);
     lines.close();
     if (child.exitCode === null) child.kill();
   }
+  if (catalog) return catalog;
   return {commands:[],models:['Sonnet', 'Opus', 'Haiku', 'Fable'].map(label => ({ id: label.toLowerCase(), label: 'Claude ' + label }))};
 }
 
-export async function models() { return (await initialize()).models; }
+export function models() {
+  // The optional context query must not delay the model picker.
+  return new Promise((resolve,reject)=>{
+    initialize(undefined,undefined,resolve).then(catalog=>resolve(catalog.models),reject);
+  });
+}
 export async function commands(cwd,signal) {
   const {hosts}=await inventory(signal);
   const host=hosts.get(cwd);
@@ -544,6 +578,7 @@ export async function send(id, text, onDelta, signal, model = 'default', cwd, fo
   const files = [];
   let streamed = '';
   let result;
+  let lastMessage;
   const answers=[];
   try {
     await submit(text,images);
@@ -561,6 +596,10 @@ export async function send(id, text, onDelta, signal, model = 'default', cwd, fo
         } else events?.stage('正在生成回复');
       }
       if (event.type === 'assistant' && Array.isArray(event.message?.content)) {
+        if (event.message.usage && event.message.model!=='<synthetic>') {
+          lastMessage=event.message;
+          events?.context?.(claudeUsage(lastMessage.usage,modelWindows.get(lastMessage.model)));
+        }
         replyFiles(event.message.content,files);
         for (const b of event.message.content) if (b.type==='tool_use') events?.stage('调用 · '+b.name);
       }
@@ -569,6 +608,11 @@ export async function send(id, text, onDelta, signal, model = 'default', cwd, fo
       }
       if (event.type === 'result') {
         result=event;
+        if (lastMessage) {
+          const {model,usage}=lastMessage;
+          rememberWindow(model,event.modelUsage?.[model]?.contextWindow);
+          events?.context?.(claudeUsage(usage,modelWindows.get(model)));
+        }
         if (!event.is_error && event.result) answers.push(event.result);
         if (!pending.size || event.is_error) {
           events?.steer?.(null);

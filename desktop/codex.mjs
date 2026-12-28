@@ -1,6 +1,7 @@
 import { codexQuota, gatewayUsage } from './quota.mjs';
 import { codexCommands, slash } from './commands.mjs';
 import { codexOutputs } from './replies.mjs';
+import { codexHistoryUsage, codexUsage } from './context.mjs';
 import { spawn } from 'node:child_process';
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { delimiter, isAbsolute, join, resolve } from 'node:path';
@@ -243,7 +244,7 @@ export async function readPage(id,cursor,signal) {
       }
       if (outputs.has(turn)) messages.push({role:'assistant', text:'', files:outputs.get(turn)});
     }
-    return {messages,nextCursor};
+    return {messages,nextCursor,context:cursor ? undefined : await codexHistoryUsage(thread)};
   },signal);
 }
 
@@ -309,11 +310,16 @@ export async function send(id, text, onDelta, signal, model = 'default', cwd, fo
       events?.steer?.(steer);
     }
     let answer = '';
+    let context;
     const completed = [];
     const commentary = new Set();
     while (true) {
       const { method, params } = await next();
       if (params?.threadId !== threadId || (turn && (params.turnId ?? params.turn?.id) !== turn.id)) continue;
+      if (method==='thread/tokenUsage/updated') {
+        context=codexUsage(params.tokenUsage);
+        events?.context?.(context);
+      }
       if (compact && method==='turn/started') turn=params.turn;
       if (method==='item/completed' && params.item.type==='plan') answer=params.item.text;
       if (method==='item/completed' && params.item.type==='exitedReviewMode') answer=params.item.review;
@@ -349,6 +355,7 @@ export async function send(id, text, onDelta, signal, model = 'default', cwd, fo
         if (!answer && !files.length) throw new Error('Codex 未完成回复');
         // Release our own writer before the next request starts another app-server.
         await call('thread/unsubscribe', { threadId }).catch(() => {});
+        if (!context) events?.context?.(await codexHistoryUsage(result.thread));
         return { id: threadId, text: answer, files };
       }
     }
