@@ -80,6 +80,7 @@
         <button class="mobile" id="menu" aria-label="会话列表" aria-controls="sidebar" aria-expanded="false" title="会话列表"><i data-lucide="panel-left"></i></button>
         <div id="client"></div><span class="divider">/</span>
         <h1 id="title">新会话</h1>
+        <button id="recent" title="最近任务" aria-label="最近任务" aria-expanded="false" hidden>任务</button>
         <button id="quota" title="查看剩余额度" aria-label="查看剩余额度" aria-haspopup="dialog">额度</button>
         <button id="forward-chat" aria-label="转发当前会话" title="转发当前会话到其他客户端或会话" disabled><i data-lucide="forward"></i></button>
         <button id="refresh" aria-label="刷新会话" title="刷新会话"><i data-lucide="refresh-cw"></i></button>
@@ -93,6 +94,7 @@
           <h2></h2>
           <div class="clients" aria-label="选择新会话客户端"></div>
         </div>
+        <button id="history-older" hidden>加载更早的消息</button>
         <div id="messages"></div>
       </section>
       <div id="bottom">

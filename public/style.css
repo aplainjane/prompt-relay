@@ -175,6 +175,8 @@ header h1 { font-weight: 500; font-size: 14px; flex: 1; }
 #notice, .hint { font-size: 13px; color: var(--muted); padding: 12px; text-align: center; overflow-wrap: anywhere; }
 #notice { background: #fffae9; color: #845615; max-height: 20dvh; overflow-y: auto; }
 #tasks { display: flex; flex: none; gap: 8px; overflow-x: auto; padding: 8px 16px; border-bottom: 1px solid var(--line); scrollbar-width: thin; }
+#recent { color: var(--accent); font-size: 12px; white-space: nowrap; }
+#recent[aria-expanded=true] { background: var(--soft); }
 .task { background: var(--wash); border: 1px solid transparent; font-size: 12px; gap: 7px; padding: 6px 10px; }
 .task[aria-current=true] { background: var(--soft); color: var(--accent); }
 .task span { max-width: min(26vw, 165px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -199,6 +201,7 @@ header h1 { font-weight: 500; font-size: 14px; flex: 1; }
   @keyframes step-in { from { transform: translateY(5px); opacity: .3; } }
 }
 #scroll { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; overflow-anchor: none; }
+#history-older { display: flex; margin: 12px auto; color: var(--accent); font-size: 13px; }
 #empty { min-height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 30px 12px; }
 #empty h2 { font-weight: 600; font-size: 23px; text-align: center; margin: 17px 0 22px; }
 .avatar { color: var(--accent); background: var(--soft); }

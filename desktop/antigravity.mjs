@@ -56,11 +56,11 @@ function identify(id) {
 export function notice() {
   return '标有「桌面」的对话首次发送时会携带最近上下文，在 Antigravity CLI 中新建分支。';
 }
-async function history(file, firstOnly=false) {
+async function history(file, firstOnly=false, before=Infinity) {
   const stream=createReadStream(file,{encoding:'utf8'});
   const lines=createInterface({input:stream,crlfDelay:Infinity});
   const messages=[];
-  let size=0;
+  let size=0,count=0;
   try {
     for await (const line of lines) {
       let item;
@@ -80,6 +80,7 @@ async function history(file, firstOnly=false) {
       if (!text && !files?.length) continue;
       messages.push({role,text,files});
       if (firstOnly) break;
+      count++;
       size+=text.length;
       while (messages.length>500 || size>750000) size-=messages.shift().text.length;
       if (files?.length) {
@@ -91,12 +92,13 @@ async function history(file, firstOnly=false) {
           if (left<0) row.files=undefined;
         }
       }
+      if (count>=before) break;
     }
   } finally {
     lines.close();
     stream.destroy();
   }
-  return messages;
+  return {messages,nextCursor:count>messages.length ? String(count-messages.length) : null};
 }
 export async function list() {
   const sessions=[];
@@ -108,7 +110,7 @@ export async function list() {
       const file=logPath(kind,entry.name);
       try {
         const info=await stat(file);
-        const [first]=await history(file,true);
+        const {messages:[first]}=await history(file,true);
         if (!first) continue;
         const prefix=kind==='desktop'?'桌面 · ':'';
         const details=projects.get(entry.name);
@@ -149,8 +151,12 @@ export async function rename(id,title) {
   } finally { db.close(); }
 }
 export async function read(id) {
+  return (await readPage(id)).messages;
+}
+export async function readPage(id,cursor) {
   const {kind,key}=identify(id);
-  return history(logPath(kind,key));
+  if (cursor && !/^[1-9]\d{0,11}$/.test(cursor)) throw new Error('历史分页参数有误。');
+  return history(logPath(kind,key),false,cursor ? Number(cursor) : Infinity);
 }
 function executable() {
   const binary = process.env.AGY_EXE || bundledBinary;

@@ -49,6 +49,33 @@ const tabState = new Map();
 const histories = new Map();
 const cache = new Map();
 const pending = new Map();
+let preferenceVersion=-1;
+let preferenceQueue=[];
+function applyPreferences(values) {
+  if (!values || !Number.isSafeInteger(values.version) || values.version<=preferenceVersion || preferenceQueue.length) return;
+  preferenceVersion=values.version;
+  for (const [key,value] of Object.entries(values.models)) modelChoices.set(key,value);
+  for (const [key,value] of Object.entries(values.efforts)) effortChoices.set(key,value);
+  savePreferences();
+  if (!stream && byId('model').dataset.app===app) renderModels(availableModels);
+}
+async function syncPreferences(client,seed=false) {
+  if (preferenceVersion<0) return;
+  const model=modelChoices.get(client) || 'default';
+  const effort=effortChoices.get(client+':'+model) || 'default';
+  const queue=preferenceQueue;
+  queue.push({app:client,model,effort,seed});
+  if (queue.length>1) return;
+  while (queue.length && queue===preferenceQueue) {
+    let result;
+    try { result=await request('preferences',queue[0],AbortSignal.timeout?.(10000)); }
+    catch {
+      if (queue===preferenceQueue) toast('模型选择已保存在本机，暂未同步到其他设备');
+    }
+    queue.shift();
+    if (queue===preferenceQueue) applyPreferences(result);
+  }
+}
 function restorePreferences() {
   try {
     const values=JSON.parse(localStorage.getItem('relay.preferences.v1') || '{}');
@@ -67,15 +94,18 @@ function cached(path, ttl=0) {
   if (pending.has(path)) return pending.get(path);
   const token=generation;
   const promise=request(path).then(data=>{
-    if (generation===token) cache.set(path,{data,at:Date.now()});
+    if (generation===token) {
+      if (path.startsWith('models?') && !data.models?.length && entry?.data.models?.length) return entry.data;
+      cache.set(path,{data,at:Date.now()});
+    }
     return data;
   }).finally(()=>{ if (pending.get(path)===promise) pending.delete(path); });
   pending.set(path,promise);
   return promise;
 }
-function rememberRows(key,rows) {
+function rememberRows(key,rows,cursor=historyCursor) {
   histories.delete(key);
-  histories.set(key,{rows,at:Date.now()});
+  histories.set(key,{rows,cursor,at:Date.now()});
   let total=0;
   for (const [k,entry] of [...histories].reverse()) {
     total+=entry.rows.reduce((n,r)=>n+r.text.length+(r.files || []).reduce((s,f)=>s+f.data.length,0),0);
@@ -91,6 +121,7 @@ let projects = [];
 let activeSession = null;
 let historyRows = [];
 let firstRow = 0;
+let historyCursor=null, pageRequest=null;
 let destination = '';
 let targetRows = [];
 let forwarded = '';
@@ -318,6 +349,8 @@ function lock(reason = '') {
   listEpoch++;
   generation++;
   for (const map of [jobs,tabState,histories,cache,pending]) map.clear();
+  showRecent=false;
+  byId('recent').setAttribute('aria-expanded','false');
   renderTasks();
   stream = null;
   reading = false;
@@ -332,12 +365,16 @@ function lock(reason = '') {
   projectFilters.clear();
   renderProjects();
   historyRows = [];
+  historyCursor=null;
+  pageRequest=null;
   targetRows = [];
   forwarded = '';
   clearDrafts();
   groupStates.clear();
   modelChoices.clear();
   effortChoices.clear();
+  preferenceVersion=-1;
+  preferenceQueue=[];
   attachments = [];
   forwardedFiles = [];
   byId('preview').close();
@@ -426,6 +463,10 @@ async function status() {
       byId('gate').hidden = true;
       byId('workspace').hidden = false;
       restorePreferences();
+      applyPreferences(info.preferences);
+      if (info.preferences) for (const key of Object.keys(clients)) {
+        if (!info.preferences.models[key] && (modelChoices.has(key) || effortChoices.has(key+':default'))) syncPreferences(key,true);
+      }
       restoreDrafts();
       try {
         const last=sessionStorage.getItem('relay.client');
@@ -455,6 +496,7 @@ async function status() {
         cached('models?app='+other).catch(()=>{});
       }
     } else if (reconnect) {
+      applyPreferences(info.preferences);
       restoreAccess();
       syncTasks();
       if (stream) { stream.painted=-1; pollJob(stream); }
@@ -617,7 +659,11 @@ function renderModels(models) {
   select.dataset.app = app;
   select.replaceChildren(new Option('默认模型', 'default'));
   for (const model of models) if (model.id !== 'default') select.add(new Option(model.label, model.id));
-  select.value = modelChoices.get(app) || 'default';
+  const wanted=stream?.model || modelChoices.get(app) || 'default';
+  if ((!models.length || stream) && wanted!=='default' && !models.some(row=>row.id===wanted)) {
+    select.add(new Option(wanted,wanted));
+  }
+  select.value = wanted;
   if (select.selectedIndex < 0) select.value = 'default';
   select.title = select.selectedOptions[0].text;
   renderEfforts();
@@ -628,23 +674,27 @@ function renderEfforts() {
   const select = byId('effort');
   const id = byId('model').value;
   const current = availableModels.find(row => row.id === id);
-  const levels = current?.efforts || [];
-  const preset = levels.find(level => current.variants?.[level] === id);
+  const levels = [...(current?.efforts || [])];
+  const wanted=stream?.effort || effortChoices.get(app + ':' + id) || 'default';
+  if ((!availableModels.length || stream) && wanted!=='default' && !levels.includes(wanted)) levels.push(wanted);
+  const preset = levels.find(level => current?.variants?.[level] === id);
   select.replaceChildren(new Option(preset ? '默认 · ' + effortNames[preset] : '默认', 'default'));
   for (const level of levels) select.add(new Option(effortNames[level] || level, level));
-  select.value = effortChoices.get(app + ':' + id) || 'default';
+  select.value = wanted;
   if (select.selectedIndex < 0) select.value = 'default';
   byId('effort-control').hidden = !levels.length;
 }
 byId('effort').onchange = event => {
   effortChoices.set(app + ':' + byId('model').value, event.target.value);
   savePreferences();
+  syncPreferences(app);
 };
 byId('model').onchange = event => {
   modelChoices.set(app, event.target.value);
   savePreferences();
   event.target.title = event.target.selectedOptions[0].text;
   renderEfforts();
+  syncPreferences(app);
 };
 
 function projectOptions(select, entries, first, selected, fallback = '') {
@@ -866,19 +916,20 @@ async function loadSessions(force=false) {
     byId('sessions').replaceChildren(node('div','hint','正在读取项目…'));
     updateControls();
   }
-  const choices=cache.get(catalog)?.data.models;
+  const list=cache.get(catalog)?.data.models;
+  const choices=list?.length ? list : null;
   if (choices && changed) renderModels(choices);
   const choice=modelChoices.get(key) || 'default';
   restoringModel=!choices && (choice!=='default' || (effortChoices.get(key+':'+choice) || 'default')!=='default');
-  if (restoringModel) byId('model').replaceChildren(new Option('恢复模型…','default'));
+  if (restoringModel) renderModels(availableModels);
   updateControls();
   cached(catalog,force?0:240000).then(data=>{
     if (epoch!==listEpoch) return;
     if (data.models?.length || restoringModel) renderModels(data.models || []);
     if (!slashMenu.hidden) showCommands();
-    if (restoringModel && choice!==byId('model').value) toast('上次使用的模型暂不可用，已选择默认模型');
+    if (!stream && restoringModel && choice!==byId('model').value) toast('上次使用的模型暂不可用，已选择默认模型');
   }).catch(()=>{
-    if (epoch===listEpoch && restoringModel) { renderModels([]); toast('模型列表暂不可用，已选择默认模型'); }
+    if (epoch===listEpoch && restoringModel) { renderModels([]); toast('模型列表暂不可用，已保留你的选择'); }
   }).finally(()=>{
     if (epoch===listEpoch) { restoringModel=false; updateControls(); }
   });
@@ -1085,16 +1136,48 @@ function message(role, text, files = [], steps) {
   return article;
 }
 
+const olderButton=byId('history-older');
 function olderMessages() {
   const box = byId('messages');
   const prevHeight = chat.scrollHeight;
   const end = firstRow;
   firstRow = Math.max(0, end - pageSize);
   const fragment = document.createDocumentFragment();
-  for (const row of historyRows.slice(firstRow, end)) fragment.append(message(row.role, row.text, row.files, row.steps));
+  for (const row of historyRows.slice(firstRow, end)) {
+    const el=message(row.role,row.text,row.files,row.steps);
+    if (row.supplement) markSupplement(el,app);
+    fragment.append(el);
+  }
   box.prepend(fragment);
+  olderButton.hidden=!(firstRow || historyCursor);
   if (end < historyRows.length) chat.scrollTop += chat.scrollHeight - prevHeight;
 }
+async function earlierPage() {
+  if (pageRequest || !historyCursor || !id) return;
+  const epoch=readEpoch, cursor=historyCursor, key=draftKey();
+  const requestId=pageRequest={};
+  olderButton.disabled=true;
+  olderButton.textContent='正在加载…';
+  try {
+    const data=await request('read?'+new URLSearchParams({app,id,cursor}));
+    if (pageRequest!==requestId || epoch!==readEpoch || key!==draftKey() || cursor!==historyCursor) return;
+    historyCursor=data.nextCursor && data.nextCursor!==cursor ? data.nextCursor : null;
+    historyRows=[...data.messages,...historyRows];
+    firstRow+=data.messages.length;
+    if (stream) { stream.base=historyRows; stream.cursor=historyCursor; }
+    else rememberRows(key,historyRows);
+    olderMessages();
+  } catch (error) {
+    if (epoch===readEpoch) toast(error.message);
+  } finally {
+    if (requestId===pageRequest) {
+      pageRequest=null;
+      olderButton.disabled=false;
+      olderButton.textContent='加载更早的消息';
+    }
+  }
+}
+olderButton.onclick=()=>firstRow ? olderMessages() : earlierPage();
 
 function nearBottom() {
   return chat.scrollHeight - chat.scrollTop - chat.clientHeight < 75;
@@ -1113,7 +1196,7 @@ function followImages(box) {
   });
 }
 chat.onscroll = () => {
-  if (chat.scrollTop < 80 && firstRow && !reading) olderMessages();
+  if (chat.scrollTop < 80 && !reading && !olderButton.hidden && !pageRequest) olderButton.onclick();
   byId('jump').hidden = nearBottom();
 };
 
@@ -1210,7 +1293,11 @@ function savePageDraft() {
 }
 window.addEventListener('pagehide',savePageDraft);
 
-function paintHistory(rows) {
+function paintHistory(rows,cursor=null) {
+  historyCursor=cursor;
+  pageRequest=null;
+  olderButton.disabled=false;
+  olderButton.textContent='加载更早的消息';
   historyRows=rows;
   firstRow=rows.length;
   const box=byId('messages');
@@ -1233,6 +1320,7 @@ async function selectChat(key, row = null, extra = '', files = [], task = null) 
   composerKey=null;
   stream=task || runningFor(key,row?.id) || null;
   setClient(key);
+  renderModels(availableModels);
   id=row?.id ?? null;
   activeSession=row;
   if (row) groupStates.set(app+':'+(row.projectId || 'unknown'),true);
@@ -1260,16 +1348,18 @@ async function selectChat(key, row = null, extra = '', files = [], task = null) 
   }
   bindDraft(currentKey());
   const stored=histories.get(draft);
-  const base=stream?.base || stored?.rows;
-  if (stream && !stream.base && stored) stream.base=stored.rows;
+  // A finished job may already be the last turn in the local history.
+  // Do not append its replay to the same messages while fetching the transcript.
+  const base=stream?.base || (stream?.state==='done' ? [] : stored?.rows);
   reading=!!id && !base && !stream;
   byId('empty').hidden=!!id || !!stream;
-  paintHistory(base || []);
+  paintHistory(base || [],stream?.base ? stream.cursor : stream?.state==='done' ? null : stored?.cursor);
   resize();
   updateControls();
   remindAccess();
   if (stream) {
     mountJob(stream);
+    if (stream.state==='running' && stream.input && !stream.base) hydrateJob(stream);
     if (stream.local) failJob(stream,stream);
     else pollJob(stream);
     return;
@@ -1280,8 +1370,8 @@ async function selectChat(key, row = null, extra = '', files = [], task = null) 
   try {
     const data=await request('read?'+new URLSearchParams({app,id}));
     if (epoch!==readEpoch || stream) return;
-    rememberRows(draft,data.messages);
-    if (!stored || nearBottom()) paintHistory(data.messages);
+    rememberRows(draft,data.messages,data.nextCursor || null);
+    if (!stored || nearBottom()) paintHistory(data.messages,data.nextCursor);
   } catch(error) {
     if (epoch!==readEpoch || stream) return;
     if (!stored) box.replaceChildren(node('div','hint','读取失败，请刷新会话'));
@@ -1376,14 +1466,21 @@ function runningFor(key,thread) {
   return [...jobs.values()].find(j=>j.app===key && j.state==='running' && (j.id===thread || j.thread===thread));
 }
 
+let showRecent=false;
+byId('recent').onclick=()=>{
+  showRecent=!showRecent;
+  byId('recent').setAttribute('aria-expanded',String(showRecent));
+  renderTasks();
+};
 function renderTasks() {
   const bar=byId('tasks');
-  const visible=[...jobs.values()].filter(j=>j.state==='running' || !j.seen)
+  byId('recent').hidden=!jobs.size;
+  const visible=[...jobs.values()].filter(j=>j.state==='running' || showRecent || !j.seen)
     .sort((a,b)=>Number(b.state==='running')-Number(a.state==='running') || b.started-a.started);
-  const signature=JSON.stringify(visible.map(j=>[j.job,j.state,j===stream]));
+  const signature=JSON.stringify([showRecent,visible.map(j=>[j.job,j.state,j===stream])]);
   if (signature===bar.dataset.signature) return;
   bar.dataset.signature=signature;
-  bar.hidden=!visible.length || (visible.length===1 && visible[0]===stream);
+  bar.hidden=!visible.length || (!showRecent && visible.length===1 && visible[0]===stream);
   bar.replaceChildren();
   for (const j of visible) {
     const button=node('button','task '+j.state);
@@ -1437,23 +1534,26 @@ function connectionStep(text) {
 }
 
 function openJob(j) {
-  if (j.seen && j.state==='done') {
-    selectChat(j.app,{...j.row,id:j.thread,title:j.row?.title || j.title,projectId:j.projectId});
-    return;
-  }
   if (stream===j) { latest(); return; }
+  if (j.state==='done' && j.thread && runningFor(j.app,j.thread)) {
+    return openJob(runningFor(j.app,j.thread));
+  }
   try { sessionStorage.setItem('relay.lastJob',j.job); } catch {}
-  const row=j.row || (j.id ? (cache.get('list?app='+j.app)?.data.sessions.find(r=>r.id===j.id) ||
-    {id:j.id,title:j.title,projectId:j.projectId}) : null);
+  const thread=j.thread || j.id;
+  const row=thread ? (cache.get('list?app='+j.app)?.data.sessions.find(r=>r.id===thread) ||
+    {...j.row,id:thread,title:j.row?.title || j.title,projectId:j.projectId || j.row?.projectId}) : null;
   selectChat(j.app,row,'',[],j);
 }
 
+function markSupplement(entry,client) {
+  entry.classList.add('supplement');
+  entry.prepend(node('small','',client==='antigravity'?'排队消息':'补充指令'));
+}
 function showSupplements(j,reply) {
   const lines=j.supplements || [];
   for (let i=Number(reply.dataset.count || 0);i<lines.length;i++) {
     const entry=message('user',lines[i]);
-    entry.classList.add('supplement');
-    entry.prepend(node('small','',j.app==='antigravity'?'排队消息':'补充指令'));
+    markSupplement(entry,j.app);
     reply.before(entry);
   }
   reply.dataset.count=String(lines.length);
@@ -1480,10 +1580,11 @@ async function syncTasks(restore=false) {
   try {
     const data=await request('jobs',undefined,AbortSignal.timeout?.(10000));
     if (token!==generation) return;
+    applyPreferences(data.preferences);
     const found=new Set();
     let seen=[];
     try { seen=JSON.parse(sessionStorage.getItem('relay.seenJobs') || '[]'); } catch {}
-    let refresh=false;
+    let refresh=false, changedList=false;
     for (const info of data.jobs) {
       found.add(info.job);
       let j=jobs.get(info.job);
@@ -1491,13 +1592,18 @@ async function syncTasks(restore=false) {
         j={...info,seen:info.state!=='running' && seen.includes(info.job)};
         jobs.set(j.job,j);
         refresh=true;
+        if (!restore && j.app===app) changedList=true;
+        if (info.state==='done' && info.thread) histories.delete(threadKey(info.app,info.thread));
       } else if (!j.seen && info.version >= (j.version || 0)) {
         if (j.state!==info.state) {
           refresh=true;
           if (j!==stream) toast(clients[j.app].name+' · '+states[info.state]);
           cache.delete('list?app='+j.app);
           if (j.id) histories.delete(JSON.stringify([j.app,j.id]));
+          if (info.thread) histories.delete(threadKey(info.app,info.thread));
+          if (j!==stream && j.app===app) changedList=true;
         }
+        if (info.thread && !j.thread && info.app===app) changedList=true;
         const changed=j.steerable!==info.steerable;
         Object.assign(j,info);
         if (j===stream && changed) updateControls();
@@ -1514,6 +1620,7 @@ async function syncTasks(restore=false) {
       refresh=true;
     }
     if (refresh) { renderTasks(); renderList(); }
+    if (changedList) loadSessions(true);
     if (epoch===readEpoch && !stream && (!input.value || (restore && edits===editRevision)) && !attachments.length) {
       const current=runningFor(app,id);
       if (current) openJob(current);
@@ -1528,6 +1635,33 @@ async function syncTasks(restore=false) {
   finally { syncing=false; }
 }
 
+// A second device has no in-memory conversation at the start of the job.
+// Attach the persisted prefix without waiting for the worker to finish.
+async function hydrateJob(j) {
+  const thread=j.thread || j.id;
+  if (!thread || j.base || j.hydrating || !j.input || j!==stream) return;
+  j.historyChecked=Date.now();
+  const epoch=readEpoch;
+  j.hydrating=true;
+  try {
+    const page=await request('read?'+new URLSearchParams({app:j.app,id:thread}));
+    if (epoch!==readEpoch || stream!==j || j.base) return;
+    const rows=page.messages;
+    const index=rows.findLastIndex(r=>r.role==='user' && r.text.trim()===j.input.text.trim());
+    // The CLI may already have written the current user input or some tool output.
+    const pending=index>=0 && !rows.slice(index+1).some(r=>r.role==='user' &&
+      !j.supplements?.includes(r.text));
+    j.base=pending ? rows.slice(0,index) : rows;
+    j.cursor=page.nextCursor;
+    const follow=nearBottom(), position=chat.scrollTop, height=chat.scrollHeight;
+    paintHistory(j.base,j.cursor);
+    mountJob(j);
+    if (!follow) chat.scrollTop=position+chat.scrollHeight-height;
+  } catch {
+    if (epoch===readEpoch && j===stream) setMessage('warning','暂时无法读取之前的消息，任务仍在运行。');
+  } finally { j.hydrating=false; }
+}
+
 async function pollJob(j) {
   if (!j || stream!==j || j.local || j.sending || j.polling || !authenticated || !online) return;
   const token=generation;
@@ -1535,7 +1669,11 @@ async function pollJob(j) {
   try {
     const path='job?job='+j.job+'&v='+(j.painted ?? -1)+(j.input?'':'&input=1');
     const data=await request(path,undefined,AbortSignal.timeout?.(30000));
-    if (generation!==token || stream!==j || data.unchanged || (j.delivering && data.state!=='running')) return;
+    if (generation!==token || stream!==j || (j.delivering && data.state!=='running')) return;
+    if (data.unchanged) {
+      if (!j.base && Date.now()-(j.historyChecked || 0)>15000) hydrateJob(j);
+      return;
+    }
     if (data.job!==j.job) throw new Error('任务编号不一致。');
     const first=!j.input;
     Object.assign(j,data,{painted:data.version});
@@ -1547,6 +1685,10 @@ async function pollJob(j) {
     }
     showSupplements(j,reply);
     if (data.state==='running') {
+      if (!j.base && (first || Date.now()-(j.historyChecked || 0)>15000)) {
+        j.historyChecked=j.thread || j.id ? Date.now() : 0;
+        hydrateJob(j);
+      }
       updateControls();
       showSteps(reply,j.steps,'running');
       renderReply(reply.querySelector('.text'),data.partial);
@@ -1562,9 +1704,10 @@ async function pollJob(j) {
 
 function releaseJob(j) {
   stream=null;
+  renderModels(availableModels);
   j.seen=true;
   try { sessionStorage.setItem('relay.seenJobs',JSON.stringify([...jobs.values()].filter(t=>t.seen).map(t=>t.job).slice(-32))); } catch {}
-  j.base=j.input=j.result=j.partial=j.supplements=undefined;
+  j.base=j.input=j.result=j.partial=j.supplements=j.historyChecked=j.painted=undefined;
   cache.delete('list?app='+app);
   renderTasks();
   resize();
@@ -1581,7 +1724,7 @@ function finishJob(j,reply,follow) {
   if (activeSession.projectId) groupStates.set(app+':'+activeSession.projectId,true);
   const answer=message('assistant',final.text,final.files,j.steps);
   reply.replaceWith(answer);
-  const turn=[{role:'user',...j.input},...(j.supplements || []).map(text=>({role:'user',text})),
+  const turn=[{role:'user',...j.input},...(j.supplements || []).map(text=>({role:'user',text,supplement:true})),
     {role:'assistant',text:final.text,files:final.files,steps:j.steps}];
   historyRows=[...historyRows,...turn];
   rememberRows(draftKey(),historyRows);
@@ -1589,19 +1732,34 @@ function finishJob(j,reply,follow) {
   saveDraft();
   moveDraft(jobKey(j),draftKey());
   bindDraft(draftKey());
-  const needsHistory=!j.base && !!j.id;
+  const needsHistory=!j.base && !!id;
   const epoch=readEpoch;
   const shown=historyRows;
   releaseJob(j);
   if (needsHistory) {
     // Some CLIs flush their transcript after the final event. Preserve the actual reply.
-    request('read?'+new URLSearchParams({app,id})).then(({messages})=>{
+    request('read?'+new URLSearchParams({app,id})).then(({messages,nextCursor})=>{
       if (epoch!==readEpoch || stream || shown!==historyRows) return;
-      const last=messages.findLastIndex(m=>m.role==='user' && m.text===turn[0].text);
-      const prior=last<0?messages:messages.slice(0,last);
-      const merged=[...prior,...turn];
-      rememberRows(draftKey(),merged);
-      if (nearBottom()) paintHistory(merged);
+      const existing=messages.findLastIndex(m=>m.role==='assistant' && m.text.trim()===final.text.trim());
+      let merged;
+      if (existing>=0 && final.text) {
+        messages[existing].steps=j.steps;
+        if (final.files?.length) messages[existing].files=final.files;
+        merged=messages;
+      } else {
+        const last=messages.findLastIndex(m=>m.role==='user' && m.text.trim()===turn[0].text.trim());
+        const tail=messages.slice(last+1);
+        if (last<0) merged=[...messages,...turn];
+        else if (tail.every(m=>m.role==='user' && turn.some(t=>t.role==='user' && t.text===m.text))) {
+          merged=[...messages.slice(0,last),...turn];
+        } else {
+          merged=[...messages];
+          const next=messages.findIndex((m,i)=>i>last && m.role==='user' && !turn.some(t=>t.role==='user' && t.text===m.text));
+          merged.splice(next<0?messages.length:next,0,turn.at(-1));
+        }
+      }
+      rememberRows(draftKey(),merged,nextCursor || null);
+      if (nearBottom()) paintHistory(merged,nextCursor);
     }).catch(()=>{});
   }
 }
@@ -1663,7 +1821,7 @@ async function sendMessage(fork) {
   if (fork) payload.fork=true;
   if (!id) payload.projectId=project.value;
   const token=generation;
-  const j={job,app,id,access:fullAccess?'full':'read',row:activeSession,projectId:activeSession?.projectId || payload.projectId,base:historyRows,
+  const j={job,app,id,access:fullAccess?'full':'read',model:payload.model,effort:payload.effort,row:activeSession,projectId:activeSession?.projectId || payload.projectId,base:historyRows,cursor:historyCursor,
     title:text.trim().slice(0,56),input:{text,files},state:'running',started:Date.now(),sending:true};
   ++readEpoch;
   jobs.set(job,j);

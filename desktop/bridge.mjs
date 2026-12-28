@@ -22,7 +22,7 @@ const apps = new Map(Object.entries({codex,claude,antigravity}));
 const allowed = new Map();
 const directories=new Map();
 const busy = new Set();
-const tasks = jobStore();
+const tasks = jobStore(join(process.env.LOCALAPPDATA || homedir(),'PromptRelay','recent-tasks'));
 setInterval(tasks.prune,60000).unref();
 function safeError(error) {
   const reason=error?.message || '';
@@ -146,8 +146,10 @@ async function execute(message,delta,signal,events) {
   signal.throwIfAborted();
   if (action === 'read') {
     if (!id) throw new Error('请选择会话');
-    const messages = restore(app,id,await client.read(id));
-    return {messages:messages.filter(m=>['user','assistant'].includes(m.role)).map(m=>({role:m.role,text:display(m.text),files:m.files}))};
+    const page=await client.readPage(id,message.cursor,signal);
+    const rows=restore(app,id,page.messages).filter(m=>['user','assistant'].includes(m.role))
+      .map(m=>({role:m.role,text:display(m.text),files:m.files,steps:m.steps?.map(display)}));
+    return {messages:tasks.annotate(message,rows),nextCursor:page.nextCursor};
   }
   if (typeof text !== 'string' || !text.trim() || text.length > 32000) throw new Error('消息格式或长度有误');
   if ((id != null && projectId != null) || (fork && (app !== 'codex' || !id || fork !== true))) {

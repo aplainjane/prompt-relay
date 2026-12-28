@@ -48,3 +48,23 @@ test('upgrade requires the legacy password, then invalidates it', async t => {
   assert.equal(await store.authenticate({ ...login, password:setupKey }), false);
   assert.equal(await store.authenticate(login), true);
 });
+
+test('independent logins share model choices without stale devices overwriting them',async t=>{
+  const dir=temporary(t),account=accountStore(dir);
+  const login={username:'test',password:randomBytes(14).toString('hex')};
+  await account.authenticate({...login,setupKey:readFileSync(join(dir,'setup-code.txt'),'utf8').trim()});
+  const prefs={app:'codex',model:'model-a',effort:'high'};
+  account.updatePreferences(prefs);
+  account.updatePreferences({...prefs,app:'claude',model:'model-b'});
+  const other=accountStore(dir);
+  assert(await other.authenticate(login));
+  assert.equal(other.owner(),account.owner());
+  assert.equal(other.updatePreferences({...prefs,model:'old',seed:true}).models.codex,'model-a');
+  assert.equal(other.updatePreferences({...prefs,effort:'invalid'}),null);
+  assert.equal(other.updatePreferences({...prefs,app:'__proto__'}),null);
+  const saved=other.updatePreferences({...prefs,model:'model-c',effort:'low'});
+  assert.equal(saved.models.claude,'model-b');
+  assert.equal(saved.efforts['codex:model-a'],'high');
+  assert.equal(saved.efforts['codex:model-c'],'low');
+  assert.equal(saved.version,3);
+});

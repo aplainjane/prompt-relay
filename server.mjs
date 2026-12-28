@@ -87,7 +87,7 @@ async function login(ip, body, res) {
   }
   attempts.delete(ip);
   const id = randomBytes(32).toString('hex');
-  sessions.set(id,{ip,lan:!!res.encode,scope:randomBytes(16).toString('hex'),expires:Date.now()+1000*sessionAge});
+  sessions.set(id,{ip,lan:!!res.encode,owner:auth.owner(),scope:randomBytes(16).toString('hex'),expires:Date.now()+1000*sessionAge});
   if (res.encode) return json(res,200,{ok:true,token:id});
   res.setHeader('Set-Cookie',loginCookie(id,sessionAge));
   json(res,200,{ok:true});
@@ -151,6 +151,7 @@ const channel = socketServer(sock => {
     }
     release(message.key);
     if (message.error) return json(res,502,{error:message.error,code:message.code});
+    if (task.action==='jobs') return json(res,200,{...message.result,preferences:auth.preferences()});
     json(res,200,message.result);
   });
 });
@@ -231,10 +232,15 @@ async function handle(req,res) {
   const session = sessions.get(token);
   const authenticated = session?.ip === ip && session.lan === lan && session.expires > Date.now();
   if (path === '/api/status' && method==='GET') {
-    return json(res,200,{authenticated, online:authenticated && !!desktop,httpsPort:port,setup:auth.setup()});
+    return json(res,200,{authenticated, online:authenticated && !!desktop,httpsPort:port,setup:auth.setup(),
+      preferences:authenticated ? auth.preferences() : undefined});
   }
   if (!authenticated) return fail(res,401,'请先登录。');
   if (method==='POST') {
+    if (path==='/api/preferences') {
+      const saved=auth.updatePreferences(body);
+      return saved ? json(res,200,saved) : fail(res,400,'模型偏好参数有误。');
+    }
     if (path==='/api/logout') {
       closeSession(token);
       if (!lan) res.setHeader('Set-Cookie',loginCookie('',0));
@@ -257,6 +263,8 @@ async function handle(req,res) {
   if (action==='steer' && (typeof body.job!=='string' || !/^[0-9a-f]{32}$/.test(body.job) ||
       body.files!=null || body.id!=null || body.projectId!=null || body.fork)) return fail(res,400,'补发参数无效。');
   const id = action==='send' || action==='rename' ? body.id : url.searchParams.get('id');
+  const cursor=action==='read' ? url.searchParams.get('cursor') : null;
+  if (cursor!=null && (!cursor || cursor.length>2048 || /[\x00-\x1f]/.test(cursor))) return fail(res,400,'历史分页参数有误。');
   if (action==='rename' && (!id || typeof body.title!=='string' || !body.title.trim() ||
       body.title.length>100 || /[\x00-\x1f\x7f]/.test(body.title))) return fail(res,400,'请输入 1 到 100 个字符的单行会话名。');
   if (!allowedApps.has(app) || (id!=null && (typeof id!=='string' || !id || id.length>140)) || (action==='read' && !id)) {
@@ -302,7 +310,7 @@ async function handle(req,res) {
   notify({key,action,app,id,projectId,fork,access,proof:body.proof,scope:lan?undefined:session.scope,
     title:action==='rename' ? body.title.trim() : undefined,
     refresh:action==='quota' && url.searchParams.get('refresh')==='1',
-    owner:session.scope,background:path==='/api/start',job:method==='POST'?body.job:url.searchParams.get('job'),
+    owner:session.owner,cursor,background:path==='/api/start',job:method==='POST'?body.job:url.searchParams.get('job'),
     version:Number(url.searchParams.get('v') ?? -1),includeInput:url.searchParams.has('input'),
     text:body.text,model,effort,files});
 }

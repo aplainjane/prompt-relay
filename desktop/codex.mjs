@@ -156,8 +156,16 @@ export async function models() {
 
 export async function list() {
   return withServer(async call => {
-    const { data } = await call('thread/list', { ...filter, limit: 100, sortKey: 'updated_at' });
-    return data.map(thread => ({
+    const threads=new Map(),seen=new Set();
+    let cursor;
+    do {
+      const page=await call('thread/list',{...filter,limit:100,sortKey:'updated_at',cursor});
+      for (const row of page.data) if (!threads.has(row.id)) threads.set(row.id,row);
+      if (seen.has(page.nextCursor)) break;
+      cursor=page.nextCursor;
+      seen.add(cursor);
+    } while (cursor);
+    return [...threads.values()].map(thread => ({
       id: thread.id,
       cwd: thread.cwd,
       title: visibleText(thread.name || thread.preview).replace(/\s+/g, ' ').slice(0, 120) || 'Codex',
@@ -185,10 +193,13 @@ export async function rename(id,name,signal) {
 }
 
 export async function read(id) {
+  return (await readPage(id)).messages;
+}
+export async function readPage(id,cursor,signal) {
   return withServer(async call => {
     const thread = await checkThread(call, id);
-    const { data } = await call('thread/turns/list', {
-      threadId: id, sortDirection: 'desc', limit: 50, itemsView: 'full',
+    const { data,nextCursor } = await call('thread/turns/list', {
+      threadId: id, sortDirection: 'desc', limit: 50, itemsView: 'full',cursor:cursor || undefined,
     });
     const messages = [];
     let imageBudget = 8 * 1024 * 1024;
@@ -205,7 +216,12 @@ export async function read(id) {
       }
     }
     for (const turn of data.reverse()) {
+      const steps=[];
       for (const item of turn.items) {
+        if (item.type==='agentMessage' && item.phase==='commentary' && item.text) steps.push(item.text);
+        const label={commandExecution:'执行命令',fileChange:'修改文件',webSearch:'搜索网页',
+          imageGeneration:'生成图片',imageView:'查看图片',mcpToolCall:'MCP · '+item.server+' / '+item.tool}[item.type];
+        if (label) steps.push(label+' · '+(item.status==='failed' || item.exitCode>0?'失败':'完成'));
         if (item.type === 'userMessage') {
           const text = visibleText(item.content.filter(c => c.type === 'text').map(c => c.text).join('\n'));
           const files = [];
@@ -220,15 +236,15 @@ export async function read(id) {
           if (text || files.length) messages.push({ role: 'user', text, files:files.length ? files : undefined });
         }
         if (item.type === 'agentMessage' && item.phase !== 'commentary' && item.text) {
-          messages.push({ role: 'assistant', text: item.text, files:outputs.get(item) });
+          messages.push({ role: 'assistant', text: item.text, files:outputs.get(item),steps:steps.splice(0) });
         }
         if (item.type==='plan' && item.text) messages.push({role:'assistant',text:item.text});
         if (item.type==='exitedReviewMode' && item.review) messages.push({role:'assistant',text:item.review});
       }
       if (outputs.has(turn)) messages.push({role:'assistant', text:'', files:outputs.get(turn)});
     }
-    return messages;
-  });
+    return {messages,nextCursor};
+  },signal);
 }
 
 function busyThread() {

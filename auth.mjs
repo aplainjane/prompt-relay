@@ -1,4 +1,4 @@
-import { pbkdf2, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, pbkdf2, randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -65,5 +65,35 @@ export function accountStore(directory) {
     if (setup()) return false;
     return authenticate({username:account.username, password});
   }
-  return { setup, authenticate, verifyPassword };
+  // Stable across logins for this account. Never use this identifier as an
+  // access grant. Password reauthorization stays bound to a single login.
+  function owner() {
+    if (setup()) throw new Error('Account not initialized');
+    return createHash('sha256').update('relay-owner-v1:'+account.salt).digest('hex');
+  }
+  let prefs;
+  function preferences() {
+    if (!prefs) {
+      const path=join(directory,'preferences-'+owner()+'.json');
+      prefs=existsSync(path) ? JSON.parse(readFileSync(path,'utf8')) : {version:0,models:{},efforts:{}};
+    }
+    return prefs;
+  }
+  function updatePreferences({app,model,effort,seed}) {
+    if (!['codex','claude','antigravity'].includes(app) ||
+      typeof model!=='string' || !/^[a-zA-Z0-9][\w./:-]{0,99}$/.test(model) ||
+      typeof effort!=='string' || !/^(default|none|minimal|low|medium|high|xhigh|max|ultra|persistent)$/.test(effort)) return null;
+    const old=preferences(), key=app+':'+model;
+    if ((seed && old.models[app]) || (old.models[app]===model && old.efforts[key]===effort)) return old;
+    const efforts={...old.efforts};
+    delete efforts[key];
+    efforts[key]=effort;
+    if (Object.keys(efforts).length>256) delete efforts[Object.keys(efforts)[0]];
+    const next={version:old.version+1,models:{...old.models,[app]:model},efforts};
+    const path=join(directory,'preferences-'+owner()+'.json');
+    writeFileSync(path+'.tmp',JSON.stringify(next),{mode:0o600});
+    renameSync(path+'.tmp',path);
+    return prefs=next;
+  }
+  return { setup, authenticate, verifyPassword, owner, preferences, updatePreferences };
 }

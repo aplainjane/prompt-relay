@@ -1,7 +1,12 @@
-// Jobs live on the workstation, independent of HTTP, SSH and the selected tab.
-export function jobStore() {
+import {mkdirSync,readdirSync,readFileSync,unlinkSync,writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+
+// Jobs live on the workstation. Only completed, display-ready text and steps
+// survive a connector restart. Attachments stay in the native history cache.
+export function jobStore(directory) {
   const jobs = new Map();
   const summary = j => ({job:j.job,app:j.app,id:j.id,thread:j.thread,projectId:j.projectId,
+    model:j.model,effort:j.effort,
     access:j.access,steerable:Boolean(j.receive && !j.ctrl.signal.aborted && j.state==='running'),
     title:j.text.slice(0,60),started:j.started,state:j.state,version:j.version,stage:j.steps.at(-1)});
   function prune() {
@@ -9,8 +14,51 @@ export function jobStore() {
     for (const j of [...jobs.values()].reverse()) {
       if (j.state === 'running') continue;
       size += j.size;
-      if (++count > 24 || size > 64*1024*1024 || Date.now()-j.finished > 3600000) jobs.delete(j.job);
+      if (++count > 24 || size > 64*1024*1024 || Date.now()-j.finished > 86400000) {
+        jobs.delete(j.job);
+        if (directory) try { unlinkSync(join(directory,j.job+'.json')); } catch {}
+      }
     }
+  }
+  if (directory) {
+    try {
+      mkdirSync(directory,{recursive:true,mode:0o700});
+      const restored=[];
+      for (const file of readdirSync(directory)) {
+        if (!/^[0-9a-f]{32}\.json$/.test(file)) continue;
+        try {
+          const bytes=readFileSync(join(directory,file));
+          const data=JSON.parse(bytes);
+          if (data.job+'.json'===file && data.state==='done' && data.owner && data.thread && data.result?.id===data.thread) {
+            restored.push({...data,ctrl:new AbortController(),size:bytes.length});
+          }
+        } catch {}
+      }
+      for (const j of restored.sort((a,b)=>a.started-b.started)) jobs.set(j.job,j);
+      prune();
+    } catch { console.warn('最近任务缓存不可用。'); }
+  }
+  function save(j) {
+    if (!directory || j.state!=='done') return;
+    const data={...summary(j),owner:j.owner,finished:j.finished,text:j.text,steps:j.steps,supplements:j.supplements,
+      result:{id:j.thread,text:j.result.text},partial:''};
+    try { writeFileSync(join(directory,j.job+'.json'),JSON.stringify(data),{flag:'wx',mode:0o600}); }
+    catch { console.warn('无法保存最近任务。'); }
+  }
+  function annotate({owner,app,id},messages) {
+    let end=messages.length;
+    for (const j of [...jobs.values()].reverse()) {
+      if (j.owner!==owner || j.app!==app || j.state!=='done' || j.thread!==id || !j.result.text) continue;
+      for (let i=end-1;i>=0;i--) {
+        const row=messages[i];
+        if (row.role==='assistant' && row.text.trim()===j.result.text.trim()) {
+          if (!row.steps?.length || row.steps.length<j.steps.length) row.steps=j.steps;
+          end=i;
+          break;
+        }
+      }
+    }
+    return messages;
   }
   function running(app,id) {
     return Boolean(id) && [...jobs.values()].some(j=>j.state==='running' && j.app===app && (j.id===id || j.thread===id));
@@ -23,7 +71,7 @@ export function jobStore() {
     if (active.length >= 8) throw new Error('已有 8 个任务运行中，请稍后再试。');
     if (running(app,id)) throw new Error('这条会话正在运行。');
     const ctrl = new AbortController();
-    const j = {job,app,id,owner,projectId,text,files,ctrl,started:Date.now(),state:'running',version:0,
+    const j = {job,app,id,owner,projectId,text,files,ctrl,model:msg.model,effort:msg.effort,started:Date.now(),state:'running',version:0,
       access:msg.access ?? 'read',supplements:[],partial:'',steps:['正在连接客户端']};
     jobs.set(job,j);
     const update = {
@@ -53,6 +101,7 @@ export function jobStore() {
       j.version++;
       j.finished=Date.now();
       j.size=Buffer.byteLength(JSON.stringify([j.files,j.result,j.partial,j.text,j.supplements]));
+      save(j);
       prune();
     });
     return summary(j);
@@ -87,5 +136,5 @@ export function jobStore() {
     return {...summary(j),partial:j.partial,steps:j.steps,supplements:j.supplements,result:j.result,error:j.error,code:j.code,
       ...(includeInput && {input:{text:j.text,files:j.files}})};
   }
-  return {start,query,steer,prune,running};
+  return {start,query,steer,prune,running,annotate};
 }

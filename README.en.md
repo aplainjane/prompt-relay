@@ -37,7 +37,7 @@ Prompt Relay is a self-hosted web workspace for **Codex, Claude Cage, and Antigr
 | Claude Cage | Claude Code in the VM and eligible Claude Desktop Code sessions | Models reported by Claude Code inside Cage |
 | Antigravity | Resume CLI sessions or start a CLI branch with recent Desktop context | Models reported by the Antigravity CLI |
 
-Choose a project for a new conversation or press **＋** next to a folder. The browser remembers the last model for each client and the reasoning effort for each model. Open the quota or balance panel to see remaining usage and reset times. In Claude Cage, **Refresh** requests a new reading for the default account.
+Choose a project for a new conversation or press **＋** next to a folder. Your account syncs the selected model for each client and the reasoning effort for each model across devices. Open the quota or balance panel to see remaining usage and reset times. In Claude Cage, **Refresh** requests a new reading for the default account.
 
 ### Slash commands
 
@@ -51,7 +51,7 @@ Each conversation keeps its own text and selected attachments when you switch aw
 
 ### Background tasks and follow-ups
 
-The task bar lists running tasks and unseen results. Tool activity appears with its reply and collapses on completion. Keep the Windows workstation and connector running. After a screen lock or brief disconnection, return to the same browser while your login is valid.
+The task bar lists running tasks and unseen results. Tool activity appears with its reply and collapses on completion. Keep the Windows workstation and connector running. Sign in on another device to follow live progress. Open Tasks to revisit recent results or scroll up in a conversation for older messages.
 
 Type a follow-up during generation. **Codex** steers the active turn. **Claude Code** accepts the message in the same session and may respond after the current turn. **Antigravity** queues it for the next turn.
 

@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { setImmediate } from 'node:timers/promises';
 import { jobStore } from '../desktop/jobs.mjs';
+import {mkdtempSync,rmSync,readFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import { queuedTurns } from '../desktop/antigravity.mjs';
 
 test('Antigravity drains queued text in order on the returned CLI thread without repeating images',async()=>{
@@ -30,6 +33,33 @@ test('Antigravity drains queued text in order on the returned CLI thread without
 });
 
 const task = (id,app='codex') => ({owner:'login',text:'prompt',id,app,job:randomBytes(16).toString('hex')});
+test('a second login for the same owner can follow a task and recover the completed result after restart',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'relay-jobs-'));
+  t.after(()=>rmSync(dir,{force:true,recursive:true}));
+  const store=jobStore(dir),done=Promise.withResolvers();
+  const msg={...task('thread'),scope:'first',model:'demo',effort:'high',files:[{data:'not-persisted'}]};
+  const other={owner:msg.owner,scope:'second',job:msg.job,action:'job'};
+  store.start(msg,async events=>{
+    events.stage('working');
+    events.delta('partial answer');
+    await done.promise;
+    return {id:msg.id,text:'finished',files:[{data:'not-persisted'}]};
+  });
+  await setImmediate();
+  assert.equal(store.query(other).partial,'partial answer');
+  assert.equal(store.query(other).effort,'high');
+  assert.equal(store.query(other).stage,'working');
+  assert.throws(()=>store.query({...other,owner:'another account'}));
+  done.resolve();
+  await setImmediate();
+  const restarted=jobStore(dir);
+  assert.equal(restarted.query(other).result.text,'finished');
+  assert.equal(restarted.query({...other,action:'jobs'}).jobs.length,1);
+  const history=restarted.annotate(msg,[{role:'assistant',text:'finished'}]);
+  assert.equal(history[0].steps.at(-1),'working');
+  assert(!readFileSync(join(dir,msg.job+'.json'),'utf8').includes('not-persisted'));
+  assert.throws(()=>restarted.query({...other,owner:'another account'}));
+});
 test('steering is scoped to the live job, login, client and original access mode',async()=>{
   const store=jobStore(),a={...task('a'),access:'full'},b={...task('b'),access:'read'};
   const done=Promise.withResolvers();

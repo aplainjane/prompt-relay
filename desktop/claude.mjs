@@ -26,7 +26,13 @@ export async function inCage(isCliEntry) {
   const path = require('node:path');
   const os = require('node:os');
   const { createInterface } = require('node:readline');
-  const [mode, selected, id] = process.argv.slice(1);
+  const [mode, selected, id, cursor] = process.argv.slice(1);
+  const before=cursor ? Number(cursor) : Infinity;
+  const messages=[],seen=new Set();
+  let bytes=0,count=0;
+  function page() {
+    return {messages,nextCursor:count>messages.length ? String(count-messages.length) : null};
+  }
   const newTitle=mode==='rename' ? JSON.parse(fs.readFileSync(0,'utf8')).title : null;
   if (mode==='rename' && (!id || typeof newTitle!=='string' || !newTitle.trim() ||
       newTitle.length>100 || /[\x00-\x1f\x7f]/.test(newTitle))) throw new Error('Invalid rename');
@@ -55,8 +61,6 @@ export async function inCage(isCliEntry) {
   }
 
   async function inspect(file, uuid, linked = false) {
-    const messages = [];
-    let bytes = 0;
     let title = '';
     let cwd;
     const input = fs.createReadStream(file);
@@ -69,6 +73,10 @@ export async function inCage(isCliEntry) {
         if (!linked && !title && entry.type === 'user' && !isCliEntry(entry.entrypoint)) return;
         const text = textOf(entry);
         if (!text) continue;
+        if (mode==='read' && entry.uuid) {
+          if (seen.has(entry.uuid)) continue;
+          seen.add(entry.uuid);
+        }
         if (!title && entry.type === 'user') {
           title = text.replace(/\s+/g, ' ').slice(0, 90);
           cwd = entry.cwd;
@@ -90,11 +98,17 @@ export async function inCage(isCliEntry) {
         if (entry.type === 'assistant' && Array.isArray(entry.message.content)) {
           message.blocks = entry.message.content.filter(p => ['image','document'].includes(p.type) && p.source?.type === 'base64');
         }
+        if (Buffer.byteLength(JSON.stringify(message))>9900000) {
+          delete message.blocks;
+          delete message.files;
+        }
         messages.push(message);
+        count++;
         bytes += Buffer.byteLength(JSON.stringify(message)) + 1;
         while (messages.length > 500 || bytes > 10000000) {
           bytes -= Buffer.byteLength(JSON.stringify(messages.shift())) + 1;
         }
+        if (count>=before) break;
       }
     } finally {
       lines.close();
@@ -242,8 +256,11 @@ export async function inCage(isCliEntry) {
       return;
     }
     if (mode === 'read') {
-      const item = await inspect(file, selectedId, true);
-      console.log(JSON.stringify({ messages: item?.messages || [] }));
+      for (const ref of matching) {
+        await inspect(files.get(ref).file,ref,true);
+        if (count>=before) break;
+      }
+      console.log(JSON.stringify(page()));
       return;
     }
     const title = typeof meta.title === 'string' && meta.title.trim() || '未命名对话';
@@ -269,7 +286,7 @@ export async function inCage(isCliEntry) {
       return;
     }
     if (mode === 'read') {
-      console.log(JSON.stringify({ messages: item.messages }));
+      console.log(JSON.stringify(page()));
       return;
     }
     const matched = item.cwd?.replace(/[^a-zA-Z0-9]/g, '-') === record.project;
@@ -323,10 +340,10 @@ async function profile(signal) {
   return '';
 }
 
-async function guest(mode, id, directory, signal) {
+async function guest(mode, id, directory, signal, cursor) {
   if (id != null && (typeof id !== 'string' || !sessionId.test(id))) throw new Error('Claude Cage 会话 ID 无效');
   try {
-    return await query(['run', 'node', '-e', guestProgram, mode, directory || '-', ...(id ? [id] : [])], signal);
+    return await query(['run', 'node', '-e', guestProgram, mode, directory || '-', ...(id ? [id] : []),...(cursor?[cursor]:[])], signal);
   } catch {
     signal?.throwIfAborted();
     throw new Error('无法读取 Cage 虚拟机中的会话，请检查环境是否已启动。');
@@ -392,10 +409,14 @@ export async function rename(id,title,signal) {
 }
 
 export async function read(id) {
+  return (await readPage(id)).messages;
+}
+export async function readPage(id,cursor,signal) {
   if (!id) throw new Error('请选择 Claude Cage 会话');
-  const { messages } = await guest('read', id, await profile());
+  if (cursor && !/^[1-9]\d{0,11}$/.test(cursor)) throw new Error('历史分页参数有误。');
+  const { messages,nextCursor } = await guest('read', id, await profile(signal),signal,cursor);
   if (!Array.isArray(messages)) throw new Error('Claude Cage 会话不可用');
-  return messages.map(({blocks,...row}) => blocks?.length ? {...row, files:replyFiles(blocks)} : row);
+  return {messages:messages.map(({blocks,...row}) => blocks?.length ? {...row, files:replyFiles(blocks)} : row),nextCursor};
 }
 
 export function resolveTurn({ sessions, hosts, loggedIn }, id, cwd) {

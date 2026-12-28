@@ -44,7 +44,7 @@ test('Cage resolves the exact CLI transcript or Desktop metadata without changin
   const metadata=join(meta,info.sessionId+'.json');
   fs.writeFileSync(metadata,JSON.stringify(info));
   const require=createRequire(import.meta.url);
-  async function run(id,title,mode='rename',busy=false) {
+  async function run(id,title,mode='rename',busy=false,cursor) {
     let response;
     const overrides={
       'node:os':{homedir:()=>home},
@@ -53,7 +53,7 @@ test('Cage resolves the exact CLI transcript or Desktop metadata without changin
         path==='/proc/self/mountinfo' ? '' : fs.readFileSync(path,...args)},
     };
     await runInNewContext('('+inCage.toString()+')(isCliEntry)',{
-      isCliEntry,Buffer,process:{argv:['node',mode,root,id]},require:key=>overrides[key] || require(key),
+      isCliEntry,Buffer,process:{argv:['node',mode,root,id,cursor]},require:key=>overrides[key] || require(key),
       console:{log:line=>{response=JSON.parse(line)}},
     });
     return response;
@@ -71,4 +71,15 @@ test('Cage resolves the exact CLI transcript or Desktop metadata without changin
   fs.appendFileSync(file(cli),JSON.stringify({type:'assistant',sessionId:cli,content:'x'.repeat(300000)})+'\n');
   const list=await run(null,null,'list');
   assert.deepEqual(list.summaries.map(row=>row.title).sort(),['CLI · CLI 测试','Desktop · 新名称']);
+  const prior=randomUUID();
+  fs.writeFileSync(metadata,JSON.stringify({...info,priorCliSessionIds:[prior]}));
+  fs.writeFileSync(file(prior),Array.from({length:501},(_,i)=>original(prior).replace('original','old-'+i)).join('\n'));
+  const page=await run(desktop,null,'read');
+  assert.equal(page.messages.length,500);
+  assert.equal(page.messages.at(-1).text,'original');
+  assert.equal(page.nextCursor,'2');
+  const older=await run(desktop,null,'read',false,page.nextCursor);
+  assert.equal(older.messages[0].text,'old-0');
+  assert.equal(older.messages[1].text,'old-1');
+  assert.equal(older.nextCursor,null);
 });
