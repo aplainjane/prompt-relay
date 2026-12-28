@@ -159,6 +159,27 @@ header h1 { font-weight: 500; font-size: 14px; flex: 1; }
 article { margin: 25px 0; overflow-wrap: anywhere; }
 .byline { font-weight: 600; gap: 9px; margin-bottom: 10px; }
 .text { white-space: pre-wrap; line-height: 1.8; font-size: 15px; tab-size: 4; }
+.assistant .sent-files { justify-content: flex-start; margin: 12px 0 4px; }
+.text.markdown { white-space: normal; }
+.markdown > :first-child { margin-top: 0; }
+.markdown > :last-child { margin-bottom: 0; }
+.markdown :is(p,ul,ol,blockquote) { margin: .65em 0; }
+.markdown :is(h1,h2,h3,h4,h5,h6) { margin: 1.15em 0 .5em; font-size: 1.05em; line-height: 1.45; }
+.markdown h1 { font-size: 1.4em; }
+.markdown h2 { font-size: 1.22em; }
+.markdown :is(ul,ol) { padding-left: 1.6em; }
+.markdown li > :is(ul,ol,p) { margin: .15em 0; }
+.markdown blockquote { padding-left: 1em; border-left: 3px solid var(--accent); color: var(--muted); }
+.markdown hr { border: 0; border-top: 1px solid var(--line); margin: 1.25em 0; }
+.markdown a, .markdown .attachment-link { display: inline; color: var(--accent); text-decoration: underline; text-underline-offset: 3px; padding: 0; }
+.markdown code { font: .9em/1.65 Consolas, Menlo, monospace; background: var(--wash); border-radius: 4px; padding: .12em .35em; white-space: pre-wrap; }
+.markdown pre { background: var(--wash); border-radius: 0 0 10px 10px; margin: 0 0 1em; padding: 12px 15px; overflow-x: auto; }
+.markdown pre code { background: none; white-space: pre; padding: 0; }
+.code-bar { display: flex; justify-content: space-between; align-items: center; gap: 10px; background: var(--wash); border-radius: 10px 10px 0 0; border-bottom: 1px solid var(--line); margin-top: .85em; padding: 2px 8px 2px 15px; font-size: 12px; color: var(--muted); }
+.table-scroll { overflow-x: auto; margin: .9em 0; }
+.markdown table { border-collapse: collapse; font-size: .94em; }
+.markdown :is(th,td) { border: 1px solid var(--line); padding: .45em .85em; min-width: 5em; overflow-wrap: normal; }
+.markdown th { background: var(--wash); text-align: left; }
 .user { display: flex; flex-direction: column; align-items: end; }
 .user .text { background: #f1f3f5; border-radius: 13px 13px 3px 13px; max-width: 88%; padding: 10px 15px; }
 .actions { display: flex; gap: 3px; margin-top: 4px; }

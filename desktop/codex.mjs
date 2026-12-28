@@ -1,3 +1,4 @@
+import { codexOutputs } from './replies.mjs';
 import { spawn } from 'node:child_process';
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { delimiter, isAbsolute, join, resolve } from 'node:path';
@@ -131,12 +132,24 @@ async function checkThread(call, id) {
 
 export async function read(id) {
   return withServer(async call => {
-    await checkThread(call, id);
+    const thread = await checkThread(call, id);
     const { data } = await call('thread/turns/list', {
       threadId: id, sortDirection: 'desc', limit: 50, itemsView: 'full',
     });
     const messages = [];
     let imageBudget = 8 * 1024 * 1024;
+    let outputBudget = 6 * 1024 * 1024;
+    // Prefer the most recent replies when loading a long thread.
+    const outputs = new Map();
+    for (const turn of data) {
+      if (outputBudget <= 0 || turn.status !== 'completed') continue;
+      const last = turn.items.findLast(i => i.type === 'agentMessage' && i.phase !== 'commentary' && i.text);
+      const files = codexOutputs(thread.cwd,last?.text,turn.items,outputBudget,id);
+      if (files.length) {
+        outputs.set(last || turn,files);
+        outputBudget -= files.reduce((n,f) => n + Buffer.byteLength(f.data,'base64'),0);
+      }
+    }
     for (const turn of data.reverse()) {
       for (const item of turn.items) {
         if (item.type === 'userMessage') {
@@ -153,9 +166,10 @@ export async function read(id) {
           if (text || files.length) messages.push({ role: 'user', text, files:files.length ? files : undefined });
         }
         if (item.type === 'agentMessage' && item.phase !== 'commentary' && item.text) {
-          messages.push({ role: 'assistant', text: item.text });
+          messages.push({ role: 'assistant', text: item.text, files:outputs.get(item) });
         }
       }
+      if (outputs.has(turn)) messages.push({role:'assistant', text:'', files:outputs.get(turn)});
     }
     return messages;
   });
@@ -193,6 +207,7 @@ export async function send(id, text, onDelta, signal, model = 'default', cwd, fo
       sandboxPolicy,
     });
     let answer = '';
+    const completed = [];
     const commentary = new Set();
     while (true) {
       const { method, params } = await next();
@@ -202,6 +217,9 @@ export async function send(id, text, onDelta, signal, model = 'default', cwd, fo
         answer += params.delta;
         onDelta(params.delta);
       }
+      if (method === 'item/completed' && ['imageGeneration','commandExecution','fileChange'].includes(params.item.type)) {
+        completed.push(params.item);
+      }
       if (method === 'item/completed' && params.item.type === 'agentMessage' && params.item.phase !== 'commentary') {
         answer = params.item.text;
       }
@@ -210,10 +228,12 @@ export async function send(id, text, onDelta, signal, model = 'default', cwd, fo
           throw new Error('此 Codex 模型已下线或当前账号不可用，请切换模型后重试。');
         }
         if (/quota|usage limit/i.test(params.turn.error?.message)) throw new Error('Codex 模型额度不足，请更换模型或稍后重试。');
-        if (params.turn.status !== 'completed' || !answer) throw new Error('Codex 未完成回复');
+        if (params.turn.status !== 'completed') throw new Error('Codex 未完成回复');
+        const files = codexOutputs(full ? target : null,answer,completed,undefined,threadId);
+        if (!answer && !files.length) throw new Error('Codex 未完成回复');
         // Release our own writer before the next request starts another app-server.
         await call('thread/unsubscribe', { threadId }).catch(() => {});
-        return { id: threadId, text: answer };
+        return { id: threadId, text: answer, files };
       }
     }
   }, signal, full);

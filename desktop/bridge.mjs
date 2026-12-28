@@ -100,7 +100,7 @@ async function respond(message, delta, signal) {
     try { remember(app,answer.id,prepared); } catch { console.warn('未能缓存附件。'); }
     if (!allowed.has(app)) allowed.set(app,new Set());
     allowed.get(app).add(answer.id);
-    return {id:answer.id,text:display(answer.text)};
+    return {id:answer.id,text:display(answer.text),files:answer.files};
   } finally {
     busy.delete(app);
   }

@@ -1,3 +1,4 @@
+import {replyFiles} from './replies.mjs';
 import {execFile, spawn} from 'node:child_process';
 import {promisify} from 'node:util';
 import {antigravityModels} from './reasoning.mjs';
@@ -60,22 +61,32 @@ async function history(file, firstOnly=false) {
     for await (const line of lines) {
       let item;
       try { item=JSON.parse(line); } catch { continue; }
-      if (typeof item.content!=='string') continue;
-      let role, text;
-      if (item.type==='USER_INPUT' && item.source==='USER_EXPLICIT') {
+      let role, text, files;
+      if (item.type==='USER_INPUT' && item.source==='USER_EXPLICIT' && typeof item.content==='string') {
         role='user';
         text=/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/.exec(item.content)?.[1] ??
           item.content.replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/g,'');
       } else if (item.type==='PLANNER_RESPONSE' && item.source==='MODEL') {
         role='assistant';
-        text=item.content;
+        const blocks = Array.isArray(item.content) ? item.content : [];
+        text=typeof item.content==='string' ? item.content : blocks.filter(b=>b?.type==='text').map(b=>b.text).join('\n');
+        files=replyFiles([...blocks,...(Array.isArray(item.attachments) ? item.attachments : [])]);
       } else continue;
       text=text.trim().slice(0,160000);
-      if (!text) continue;
-      messages.push({role,text});
+      if (!text && !files?.length) continue;
+      messages.push({role,text,files});
       if (firstOnly) break;
       size+=text.length;
       while (messages.length>500 || size>750000) size-=messages.shift().text.length;
+      if (files?.length) {
+        let left=8*1024*1024;
+        for (let i=messages.length-1; i>=0; i--) {
+          const row=messages[i];
+          if (!row.files) continue;
+          left-=row.files.reduce((n,f)=>n+f.data.length,0);
+          if (left<0) row.files=undefined;
+        }
+      }
     }
   } finally {
     lines.close();
@@ -130,6 +141,7 @@ async function sendImages({cwd,signal,model,session,text,images,onDelta,effort})
   child.stdin.on('error',()=>child.kill());
   const iterator = lines[Symbol.asyncIterator]();
   const timeout = setTimeout(()=>child.kill(),300000);
+  const files = [];
   let seq = 0, answer = '';
   const write = value => child.stdin.write(JSON.stringify({jsonrpc:'2.0',...value}) + '\n');
   async function call(method,params) {
@@ -147,9 +159,11 @@ async function sendImages({cwd,signal,model,session,text,images,onDelta,effort})
       }
       const update = event.params?.update;
       if (method === 'session/prompt' && event.params?.sessionId === params.sessionId &&
-          update?.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text') {
-        answer += update.content.text;
-        if (!answer.trimStart().startsWith('⚠')) onDelta(update.content.text);
+          update?.sessionUpdate === 'agent_message_chunk') {
+        if (update.content?.type === 'text') {
+          answer += update.content.text;
+          if (!answer.trimStart().startsWith('⚠')) onDelta(update.content.text);
+        } else replyFiles([update.content],files);
       }
       if (event.id !== seq) continue;
       if (event.error) throw new Error('Antigravity 图片请求失败，请检查模型和会话状态。');
@@ -177,8 +191,8 @@ async function sendImages({cwd,signal,model,session,text,images,onDelta,effort})
     const prompt = [{type:'text',text},...images.map(i=>({type:'image',mimeType:i.type,data:i.data}))];
     await call('session/prompt',{sessionId,prompt});
     if (/^⚠.*(?:quota|limit reached|exhausted)/i.test(answer.trim())) throw new Error('当前模型额度已用尽，请切换模型。');
-    if (!answer.trim()) throw new Error('Antigravity 返回了空消息。');
-    return {id:'cli:'+sessionId,text:answer.trim()};
+    if (!answer.trim() && !files.length) throw new Error('Antigravity 返回了空消息。');
+    return {id:'cli:'+sessionId,text:answer.trim(),files};
   } finally {
     clearTimeout(timeout);
     lines.close();
@@ -212,7 +226,7 @@ export async function send(id,text,onDelta,signal,model='default',cwd,fork,acces
       const messages=await read(id);
       let context='';
       for (const m of messages.reverse()) {
-        const part=JSON.stringify(m)+'\n';
+        const part=JSON.stringify({role:m.role,text:m.text})+'\n';
         if ((part+context).length>24000) break;
         context=part+context;
       }
@@ -240,9 +254,12 @@ export async function send(id,text,onDelta,signal,model='default',cwd,fork,acces
   if (failed || result?.status!=='SUCCESS' || !uuid.test(result.conversation_id)) {
     throw new Error('Antigravity 未能完成请求，请检查 CLI 登录或模型状态。');
   }
-  const answer=String(result.response||'').trim();
+  const blocks = Array.isArray(result.response) ? result.response : [];
+  const files = replyFiles([...blocks,...(Array.isArray(result.attachments) ? result.attachments : [])]);
+  const answer=(typeof result.response === 'string' ? result.response :
+    blocks.filter(b=>b?.type==='text').map(b=>b.text).join('\n')).trim();
   if (/^⚠.*(?:quota|limit reached|exhausted)/i.test(answer)) throw new Error('当前模型额度已用尽，请切换模型。');
-  if (!answer) throw new Error('Antigravity 返回了空消息。');
+  if (!answer && !files.length) throw new Error('Antigravity 返回了空消息。');
   onDelta(answer);
-  return {id:'cli:'+result.conversation_id,text:answer};
+  return {id:'cli:'+result.conversation_id,text:answer,files};
 }

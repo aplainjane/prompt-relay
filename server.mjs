@@ -42,6 +42,7 @@ const assets = new Map([
   ['/', ['index.html', 'text/html']],
   ['/style.css', ['style.css', 'text/css']],
   ['/app.js', ['app.js', 'text/javascript']],
+  ['/markdown-it.min.js', ['markdown-it.min.js', 'text/javascript']],
   ['/files.js', ['files.js', 'text/javascript']],
   ['/relay.svg', ['relay.svg', 'image/svg+xml']],
   ['/access.js', ['access.js', 'text/javascript']],

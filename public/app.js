@@ -649,6 +649,73 @@ byId('chat').ondrop = event => {
   addFiles([...event.dataTransfer.files]);
 };
 
+const markdown = window.markdownit?.({ html:false, breaks:true, linkify:true });
+if (markdown) {
+  // Render image references as links. Only received attachments may load automatically.
+  markdown.renderer.rules.image = (tokens, i) => {
+    const image = tokens[i];
+    const escape = markdown.utils.escapeHtml;
+    return '<a href="' + escape(image.attrGet('src') || '') + '">' + escape(image.content || '图片') + '</a>';
+  };
+}
+
+function renderReply(content, text, files = []) {
+  if (!markdown) {
+    content.textContent = text;
+    return;
+  }
+  try {
+    const template = node('template');
+    template.innerHTML = markdown.render(text);
+    const fragment = template.content;
+    for (const link of fragment.querySelectorAll('a')) {
+      const href = link.getAttribute('href') || '';
+      if (/^https?:\/\//i.test(href)) {
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        continue;
+      }
+      let path = href;
+      try { path = decodeURIComponent(href); } catch {}
+      const name = path.split(/[?#]/)[0].split(/[\\/]/).pop();
+      const matches = files.filter(f => f.name === name);
+      if (matches.length === 1) {
+        const button = node('button','attachment-link', link.textContent || name);
+        button.type = 'button';
+        button.onclick = () => previewFile(matches[0]);
+        link.replaceWith(button);
+      } else {
+        const label = node('span','local-ref',link.textContent);
+        if (path && path.length < 1024 && !/^data:/i.test(path)) {
+          label.title = path;
+          if (path !== label.textContent) label.append(' ',node('code','',path));
+        }
+        link.replaceWith(label);
+      }
+    }
+    for (const pre of fragment.querySelectorAll('pre')) {
+      const code = pre.querySelector('code');
+      if (!code) continue;
+      const bar = node('div','code-bar');
+      const button = node('button','','复制代码');
+      button.type = 'button';
+      button.onclick = () => copy(code.textContent);
+      bar.append(node('span','',code.className.replace(/^language-/, '') || '代码'),button);
+      pre.before(bar);
+    }
+    for (const table of fragment.querySelectorAll('table')) {
+      const scroll = node('div','table-scroll');
+      table.replaceWith(scroll);
+      scroll.append(table);
+    }
+    content.classList.add('markdown');
+    content.replaceChildren(fragment);
+  } catch {
+    content.classList.remove('markdown');
+    content.textContent = text;
+  }
+}
+
 function message(role, text, files = []) {
   const user = role === 'user';
   const article = node('article', user ? 'user' : 'assistant');
@@ -660,21 +727,25 @@ function message(role, text, files = []) {
     article.append(label);
   }
   const content = node('div', 'text', text);
+  if (!user && text) renderReply(content,text,files);
   const actions = node('div', 'actions');
   for (const [name, label, handler] of [['copy', '复制', copy], ['forward', '转发', transfer]]) {
     const button = node('button', name);
     button.append(icon(name));
     button.title = label;
     button.setAttribute('aria-label', label);
-    button.onclick = () => handler(content.textContent, files);
+    button.onclick = () => handler(text, files);
+    if (!text && name === 'copy') button.hidden = true;
     actions.append(button);
   }
+  if (!user) article.append(content);
   if (files.length) {
     const list = node('div', 'sent-files');
     list.append(...files.map(file => fileChip(file)));
     article.append(list);
   }
-  article.append(content, actions);
+  if (user) article.append(content);
+  article.append(actions);
   return article;
 }
 
@@ -886,8 +957,16 @@ async function sendMessage(fork) {
   box.querySelector('.hint')?.remove();
   const reply = message('assistant', '');
   const content = reply.querySelector('.text');
-  const actions = reply.querySelector('.actions');
-  actions.hidden = true;
+  reply.querySelector('.actions').hidden = true;
+  let partial = '';
+  let refresh;
+  function paint() {
+    refresh = undefined;
+    if (controller !== stream) return;
+    const follow = nearBottom();
+    renderReply(content, partial);
+    if (follow) latest();
+  }
   reply.classList.add('streaming');
   const outgoing = message('user', text, files);
   box.append(outgoing, reply);
@@ -918,9 +997,8 @@ async function sendMessage(fork) {
     }
     const response = await request('send', payload, controller.signal);
     const final = await readStream(response, delta => {
-      const follow = nearBottom();
-      content.append(delta);
-      if (follow) latest();
+      partial += delta;
+      if (!refresh) refresh = setTimeout(paint, 100);
     });
     if (controller !== stream) return;
     const follow = nearBottom();
@@ -936,14 +1014,19 @@ async function sendMessage(fork) {
     id = final.id || id;
     if (activeSession?.projectId) groupStates.set(app + ':' + activeSession.projectId, true);
     renderProjects();
-    content.textContent = final.text;
-    historyRows.push({ role: 'user', text, files }, { role: 'assistant', text: final.text });
-    if (follow) latest();
+    const answer = message('assistant',final.text,final.files);
+    reply.replaceWith(answer);
+    historyRows.push({ role: 'user', text, files }, { role: 'assistant', text: final.text, files:final.files });
+    if (follow) {
+      latest();
+      followImages(answer);
+    }
   } catch (error) {
     if (controller !== stream) return;
     const conflict = error.code === 'CODEX_BUSY' && app === 'codex' && id !== null;
     if (error.code === 'ACCESS_DENIED') setAccess(false);
-    if (conflict || !content.textContent) {
+    if (partial && !conflict) reply.replaceWith(message('assistant',partial));
+    if (conflict || !partial) {
       outgoing.remove();
       reply.remove();
       if (id === null) byId('empty').hidden = false;
@@ -954,10 +1037,9 @@ async function sendMessage(fork) {
     renderFiles();
     setMessage('warning', controller.signal.aborted ? '已停止接收回复' : error.message);
   } finally {
+    clearTimeout(refresh);
     if (stream === controller) {
       stream = null;
-      reply.classList.remove('streaming');
-      actions.hidden = false;
       resize();
       updateControls();
       loadSessions();

@@ -8,7 +8,7 @@ function projectKey(app, path) {
   return createHash('sha256').update(app + '\0' + normalized).digest('hex').slice(0, 24);
 }
 
-function localDirectory(path) {
+export function localDirectory(path) {
   if (typeof path !== 'string' || !/^[a-z]:[\\/]/i.test(path)) return;
   const dir = win32.resolve(path);
   if (dir === win32.parse(dir).root || dir.toLowerCase() === homedir().toLowerCase() ||

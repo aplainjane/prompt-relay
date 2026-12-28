@@ -8,7 +8,7 @@ const directory = join(process.env.LOCALAPPDATA || homedir(), 'PromptRelay', 'at
 const limit = 6 * 1024 * 1024;
 const marker = /\n\n\[Relay files ([a-f0-9]{32})\]/;
 
-function imageType(bytes) {
+export function imageType(bytes) {
   if (bytes.subarray(0,8).toString('hex') === '89504e470d0a1a0a') return 'image/png';
   if (bytes.subarray(0,3).toString('hex') === 'ffd8ff') return 'image/jpeg';
   if (bytes.toString('ascii',0,4) === 'RIFF' && bytes.toString('ascii',8,12) === 'WEBP') return 'image/webp';

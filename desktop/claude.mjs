@@ -1,3 +1,4 @@
+import { replyFiles } from './replies.mjs';
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -44,7 +45,8 @@ async function inCage(isCliEntry) {
     const text = typeof content === 'string' ? content :
       Array.isArray(content) ? content.filter(part => part.type === 'text').map(part => part.text).join('\n') : '';
     if (/<(?:system-reminder|system_instruction|tool_result|tool_use|command-name|command-message|local-command-[\w-]+|task-notification|teammate-message|ide_[\w-]+|thinking|antml:[\w-]+)\b/i.test(text)) return '';
-    return text.trim();
+    return text.trim() || (entry.type === 'assistant' && Array.isArray(content) &&
+      content.some(p => ['image','document'].includes(p.type) && p.source?.type === 'base64') ? '附件' : '');
   }
 
   async function inspect(file, uuid, linked = false) {
@@ -79,6 +81,9 @@ async function inCage(isCliEntry) {
             remaining -= src.data.length;
           }
           if (images.length) message.files = images;
+        }
+        if (entry.type === 'assistant' && Array.isArray(entry.message.content)) {
+          message.blocks = entry.message.content.filter(p => ['image','document'].includes(p.type) && p.source?.type === 'base64');
         }
         messages.push(message);
         bytes += Buffer.byteLength(JSON.stringify(message)) + 1;
@@ -313,7 +318,7 @@ export async function read(id) {
   if (!id) throw new Error('请选择 Claude Cage 会话');
   const { messages } = await guest('read', id, await profile());
   if (!Array.isArray(messages)) throw new Error('Claude Cage 会话不可用');
-  return messages;
+  return messages.map(({blocks,...row}) => blocks?.length ? {...row, files:replyFiles(blocks)} : row);
 }
 
 export function resolveTurn({ sessions, hosts, loggedIn }, id, cwd) {
@@ -386,6 +391,7 @@ export async function send(id, text, onDelta, signal, model = 'default', cwd, fo
     child.stdin.end(JSON.stringify({ type:'user', message:{ role:'user', content } }) + '\n');
   } else child.stdin.end(text);
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+  const files = [];
   let streamed = '';
   let result;
   try {
@@ -394,6 +400,7 @@ export async function send(id, text, onDelta, signal, model = 'default', cwd, fo
       let event;
       try { event = JSON.parse(line); } catch { continue; }
       if (event.parent_tool_use_id || event.session_id !== expected) continue;
+      if (event.type === 'assistant' && Array.isArray(event.message?.content)) replyFiles(event.message.content,files);
       if (event.type === 'result') result = event;
       const delta = event.event?.delta;
       if (event.type === 'stream_event' && delta?.type === 'text_delta' && typeof delta.text === 'string') {
@@ -411,9 +418,9 @@ export async function send(id, text, onDelta, signal, model = 'default', cwd, fo
       throw new Error('Cage 未完成回复，请检查账号、额度和会话状态。');
     }
     const answer = result.result || streamed;
-    if (typeof answer !== 'string' || !answer) throw new Error('Claude Cage 没有返回正文');
+    if (typeof answer !== 'string' || (!answer && !files.length)) throw new Error('Claude Cage 没有返回正文');
     if (!streamed) onDelta(answer);
-    return { id: expected, text: answer };
+    return { id: expected, text: answer, files };
   } finally {
     lines.close();
     if (child.exitCode === null && !child.killed) child.kill();
