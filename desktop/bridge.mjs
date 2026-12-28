@@ -1,3 +1,4 @@
+import { jobStore } from './jobs.mjs';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { join } from 'node:path';
@@ -19,6 +20,13 @@ if (!remote || remote.startsWith('-') || !/^[a-zA-Z0-9@_.-]+$/.test(remote) ||
 const apps = new Map(Object.entries({codex,claude,antigravity}));
 const allowed = new Map();
 const busy = new Set();
+const tasks = jobStore();
+setInterval(tasks.prune,60000).unref();
+function safeError(error) {
+  const reason=error?.message || '';
+  return {code:['CODEX_BUSY','ACCESS_DENIED'].includes(error?.code)?error.code:undefined,
+    message:/[\u4e00-\u9fff]/.test(reason)?display(reason).slice(0,180):'本机客户端暂时无法响应，请确认已登录并刷新。'};
+}
 const listing = new Map();
 const guard = accessGuard();
 const catalogs = new Map();
@@ -67,18 +75,19 @@ async function sessions(app) {
 }
 
 async function respond(message, delta, signal) {
-  const {app,id,action,text,model,projectId,fork = false,access = 'read'} = message;
+  const {app,action,text,access = 'read'} = message;
   const client = apps.get(app);
   if (!client) throw new Error('客户端无效');
   if (action === 'ticket') return guard.ticket(message.scope);
   if (action === 'unlock') return guard.unlock(message.scope,app);
   if (access === 'full') guard.verify(message);
   else if (access !== 'read' || message.proof != null) throw new Error('权限参数无效。');
+  if (['jobs','job','stop'].includes(action)) return tasks.query(message);
+  if (action === 'models') return {models:await models(client)};
   if (action === 'quota') return quota(app,client);
   if (action === 'list') {
-    const [data, choices] = await Promise.all([sessions(app), models(client)]);
+    const data = await sessions(app);
     return {
-      models: choices,
       sessions: data.sessions.map(row => ({ ...row, title: display(row.title?.split('[Relay files ')[0]).trim().slice(0,140), note: display(row.note),
         projectLabel: display(row.projectLabel), projectPath: display(row.projectPath) })),
       projects: data.projects.map(p => ({ ...p, label: display(p.label), path: display(p.path) })),
@@ -86,6 +95,21 @@ async function respond(message, delta, signal) {
     };
   }
   if (action !== 'send' && action !== 'read') throw new Error('无此功能');
+  if (action==='send' && message.background) {
+    return tasks.start({...message,text:display(text)},async (events,jobSignal)=>{
+      try {
+        return await execute(message,value=>events.delta(display(value)),jobSignal,{
+          stage:value=>events.stage(display(value)),thread:events.thread,
+        });
+      } catch(e) { throw safeError(e); }
+    });
+  }
+  return execute(message,delta,signal,{stage(){},thread(){}});
+}
+
+async function execute(message,delta,signal,events) {
+  const {app,id,action,text,model,projectId,fork=false,access='read'}=message;
+  const client=apps.get(app);
   if (id!=null && !allowed.get(app)?.has(id)) {
     await sessions(app);
     if (!allowed.get(app).has(id)) throw new Error('请刷新并重新选择会话');
@@ -100,22 +124,24 @@ async function respond(message, delta, signal) {
   if ((id != null && projectId != null) || (fork && (app !== 'codex' || !id || fork !== true))) {
     throw new Error('会话与项目参数不匹配');
   }
-  if (busy.has(app)) throw new Error('该客户端有消息正在处理，请等待回复。');
-  busy.add(app);
+  const lock=id ? app+':'+id : Symbol();
+  if (busy.has(lock)) throw new Error('当前会话正在处理消息。');
+  busy.add(lock);
   try {
     const cwd = id == null ? selectDirectory(app, (await sessions(app)).projects, projectId) : undefined;
     signal.throwIfAborted();
-    const options = resolveModel(await models(client), model, message.effort);
+    const choices=model==='default' && message.effort==='default'?[]:await models(client);
+    const options = resolveModel(choices, model, message.effort);
     const prepared = await prepare(text,message.files);
     signal.throwIfAborted();
-    const answer = await client.send(id,prepared.text,delta,signal,options.model,cwd,fork,access,prepared.images,options.effort);
+    const answer = await client.send(id,prepared.text,delta,signal,options.model,cwd,fork,access,prepared.images,options.effort,events);
     quotas.delete(app);
     try { remember(app,answer.id,prepared); } catch { console.warn('未能缓存附件。'); }
     if (!allowed.has(app)) allowed.set(app,new Set());
     allowed.get(app).add(answer.id);
     return {id:answer.id,text:display(answer.text),files:answer.files};
   } finally {
-    busy.delete(app);
+    busy.delete(lock);
   }
 }
 
@@ -147,9 +173,8 @@ function connect() {
       const result = await respond(msg,value=>reply({delta:display(value)}),ctrl.signal);
       reply({result});
     } catch (error) {
-      const reason = error?.message || '';
-      reply({code:['CODEX_BUSY','ACCESS_DENIED'].includes(error?.code) ? error.code : undefined,
-        error:/[\u4e00-\u9fff]/.test(reason)?display(reason).slice(0,180):'本机客户端暂时无法响应，请确认已登录并刷新。'});
+      const {code,message}=safeError(error);
+      reply({code,error:message});
     } finally {
       requests.delete(key);
     }

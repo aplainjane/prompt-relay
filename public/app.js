@@ -36,7 +36,48 @@ let authenticated = false;
 let online = false;
 let reading = false;
 let loadingProjects = false;
-let stream = null;
+let stream = null; // Only the job attached to the visible conversation.
+let generation = 0;
+let restoringModel = false;
+const jobs = new Map();
+const tabState = new Map();
+const histories = new Map();
+const cache = new Map();
+const pending = new Map();
+function restorePreferences() {
+  try {
+    const values=JSON.parse(localStorage.getItem('relay.preferences.v1') || '{}');
+    for (const [key,value] of Object.entries(values.models || {})) if (Object.hasOwn(clients,key) && typeof value==='string') modelChoices.set(key,value);
+    for (const [key,value] of Object.entries(values.efforts || {})) if (typeof value==='string') effortChoices.set(key,value);
+  } catch {}
+}
+function savePreferences() {
+  try { localStorage.setItem('relay.preferences.v1',JSON.stringify({
+    models:Object.fromEntries(modelChoices), efforts:Object.fromEntries(effortChoices)
+  })); } catch {}
+}
+function cached(path, ttl=0) {
+  const entry=cache.get(path);
+  if (entry && Date.now()-entry.at<ttl) return Promise.resolve(entry.data);
+  if (pending.has(path)) return pending.get(path);
+  const token=generation;
+  const promise=request(path).then(data=>{
+    if (generation===token) cache.set(path,{data,at:Date.now()});
+    return data;
+  }).finally(()=>{ if (pending.get(path)===promise) pending.delete(path); });
+  pending.set(path,promise);
+  return promise;
+}
+function rememberRows(key,rows) {
+  histories.delete(key);
+  histories.set(key,{rows,at:Date.now()});
+  let total=0;
+  for (const [k,entry] of [...histories].reverse()) {
+    total+=entry.rows.reduce((n,r)=>n+r.text.length+(r.files || []).reduce((s,f)=>s+f.data.length,0),0);
+    if (total>32000000) histories.delete(k);
+  }
+  while (histories.size>8) histories.delete(histories.keys().next().value);
+}
 let readEpoch = 0;
 let listEpoch = 0;
 let statusEpoch = 0;
@@ -151,19 +192,17 @@ function updateControls() {
   byId('send').hidden = Boolean(stream);
   checkSize();
   byId('forward-chat').disabled = Boolean(stream) || reading || !historyRows.length;
-  byId('model').disabled = Boolean(stream) || loadingProjects;
+  byId('model').disabled = Boolean(stream) || loadingProjects || restoringModel;
   byId('effort').disabled = Boolean(stream) || loadingProjects;
   byId('attach').disabled = Boolean(stream) || loadingFiles || !!activeSession?.readOnly;
   byId('access-read').disabled = Boolean(stream);
   byId('access-full').disabled = Boolean(stream) || loadingProjects || reading;
   project.disabled = id !== null || Boolean(stream) || loadingProjects;
-  projectFilter.disabled = Boolean(stream);
+  projectFilter.disabled = false;
   byId('stop').hidden = !stream;
   byId('refresh').disabled = Boolean(stream);
   input.readOnly = Boolean(stream);
-  for (const el of document.querySelectorAll('.clients button, .entry, .group-new, #new, #quick-new, .forward')) {
-    el.disabled = Boolean(stream);
-  }
+  byId('stop').disabled = Boolean(stream?.stopping);
 }
 
 function resize() {
@@ -175,7 +214,7 @@ function resize() {
 function checkSize() {
   const excess = input.value.length - maxLength;
   setMessage('size-warning', excess > 0 ? '消息上限为 32,000 字，请删减 ' + excess + ' 字。' : '');
-  byId('send').disabled = excess > 0 || (!input.value.trim() && !attachments.length) || loadingFiles || reading || !online || activeSession?.readOnly ||
+  byId('send').disabled = restoringModel || excess > 0 || (!input.value.trim() && !attachments.length) || loadingFiles || reading || !online || activeSession?.readOnly ||
     (id === null && (loadingProjects || !project.value));
   byId('fork').disabled = byId('send').disabled || Boolean(stream);
 }
@@ -196,7 +235,10 @@ function lock(reason = '') {
   statusEpoch++;
   readEpoch++;
   listEpoch++;
-  stream?.abort();
+  generation++;
+  for (const map of [jobs,tabState,histories,cache,pending]) map.clear();
+  renderTasks();
+  showSteps([]);
   stream = null;
   reading = false;
   loadingProjects = false;
@@ -250,12 +292,11 @@ async function request(path, body, signal) {
     setOnline(false);
     throw new Error('网络连接中断，请检查网络后重试。');
   }
-  if (response.ok && path === 'send') return response;
   const data = await response.json().catch(() => null);
   if (response.status === 401 && authenticated && path !== 'login') lock('登录已过期，请重新登录。');
   if (response.status === 401 && path === 'login' && data && 'setup' in data) showLogin(data.setup);
   if (response.status === 503) setOnline(false);
-  if (!response.ok || !data) throw requestError(data);
+  if (!response.ok || !data) throw Object.assign(requestError(data),{status:response.status});
   return data;
 }
 
@@ -300,9 +341,17 @@ async function status() {
       authenticated = true;
       byId('gate').hidden = true;
       byId('workspace').hidden = false;
+      restorePreferences();
       selectChat(app);
       loadSessions();
-    } else if (reconnect && !stream) {
+      syncTasks(true);
+      for (const other of Object.keys(clients)) if (other!==app) {
+        cached('list?app='+other).catch(()=>{});
+        cached('models?app='+other).catch(()=>{});
+      }
+    } else if (reconnect) {
+      syncTasks();
+      if (stream) { stream.painted=-1; pollJob(stream); }
       loadSessions();
     }
   } catch (error) {
@@ -373,7 +422,7 @@ function setClient(key) {
   byId('access-title').textContent = clients[app].name + ' 完全访问';
   byId('access-description').textContent = cage
     ? '允许 Claude 通过 Cage 的 computer 工具在 Windows 上执行命令、读写文件和使用 SSH。请只发送可信指令。'
-    : '允许 Codex 在工作站上执行命令、联网和读写文件，范围不限于项目目录，也不会逐项请求审批。';
+    : '允许 Codex 在工作站上执行命令、联网、读写文件和使用已配置的 MCP 服务，范围不限于项目目录。';
   byId('workspace').dataset.app = app;
   const client = clients[app];
   byId('client').replaceChildren(icon(client.icon), client.name);
@@ -382,7 +431,12 @@ function setClient(key) {
   input.placeholder = '给 ' + client.name + ' 发送消息';
   for (const el of document.querySelectorAll('#workspace .clients')) {
     clientButtons(el, app, next => {
-      if (next !== app) selectChat(next);
+      if (next !== app) {
+        const last=tabState.get(next);
+        const job=jobs.get(last?.job);
+        if (job) openJob(job);
+        else selectChat(next,last?.row);
+      }
     });
   }
 }
@@ -434,7 +488,7 @@ async function loadQuota(clear = false) {
   if (clear) showQuota(null);
   byId('quota-refresh').disabled = true;
   try {
-    const data = await request('quota?app='+app);
+    const data = await cached('quota?app='+app,clear?15000:0);
     if (epoch === quotaEpoch) showQuota(data);
   } catch (err) {
     if (epoch === quotaEpoch) showQuota({note:err.message});
@@ -476,9 +530,11 @@ function renderEfforts() {
 }
 byId('effort').onchange = event => {
   effortChoices.set(app + ':' + byId('model').value, event.target.value);
+  savePreferences();
 };
 byId('model').onchange = event => {
   modelChoices.set(app, event.target.value);
+  savePreferences();
   event.target.title = event.target.selectedOptions[0].text;
   renderEfforts();
 };
@@ -563,7 +619,6 @@ function directoryGroup(box, row, first, searching) {
     add.title = '在 ' + label + ' 中新建会话';
     add.setAttribute('aria-label', add.title);
     add.append(icon('plus'));
-    add.disabled = Boolean(stream);
     add.onclick = () => {
       projectChoices.set(app, row.projectId);
       groupStates.set(key, true);
@@ -601,7 +656,7 @@ function renderList(target = false) {
         ? { hour: '2-digit', minute: '2-digit' } : { month: 'numeric', day: 'numeric' };
       button.append(node('small', '', date.toLocaleString('zh-CN', fmt)));
     }
-    button.disabled = Boolean(stream);
+    if (!target && runningFor(app,row.id)) button.classList.add('busy');
     button.onclick = () => target ? forwardTo(row) : selectChat(app, row);
     group.body.append(button);
     group.count.textContent = group.body.childElementCount;
@@ -610,35 +665,60 @@ function renderList(target = false) {
   if (!box.childElementCount) box.append(node('div', 'hint', query ? '没有匹配的会话' : '暂无历史会话'));
 }
 
-async function loadSessions() {
-  loadQuota(byId('quota').dataset.app !== app);
-  byId('quota').dataset.app = app;
-  const epoch = ++listEpoch;
-  loadingProjects = true;
+function applyList(data) {
+  sessions = data.sessions || [];
+  projects = (data.projects || []).filter(item => item.id);
+  loadingProjects = false;
+  setMessage('notice', data.notice || '');
+  const current = sessions.find(row => row.id === id);
+  if (current) {
+    activeSession = current;
+    if (current.title) byId('title').textContent = current.title;
+    if (current.note && byId('warning').hidden && !stream) setMessage('warning',current.note);
+  }
   renderProjects();
+  renderList();
   updateControls();
-  if (!sessions.length) byId('sessions').replaceChildren(node('div', 'hint', '正在读取会话…'));
+}
+
+async function loadSessions(force=false) {
+  const key=app, epoch=++listEpoch;
+  const path='list?app='+key, catalog='models?app='+key;
+  const stored=cache.get(path)?.data;
+  const changed=byId('quota').dataset.app!==key;
+  if (changed || force) loadQuota(changed);
+  byId('quota').dataset.app=key;
+  if (stored && (changed || !sessions.length)) applyList(stored);
+  loadingProjects=!stored && !projects.length;
+  if (loadingProjects) {
+    renderProjects();
+    byId('sessions').replaceChildren(node('div','hint','正在读取项目…'));
+    updateControls();
+  }
+  const choices=cache.get(catalog)?.data.models;
+  if (choices && changed) renderModels(choices);
+  const choice=modelChoices.get(key) || 'default';
+  restoringModel=!choices && (choice!=='default' || (effortChoices.get(key+':'+choice) || 'default')!=='default');
+  if (restoringModel) byId('model').replaceChildren(new Option('恢复模型…','default'));
+  updateControls();
+  cached(catalog,force?0:240000).then(data=>{
+    if (epoch!==listEpoch) return;
+    if (data.models?.length || restoringModel) renderModels(data.models || []);
+    if (restoringModel && choice!==byId('model').value) toast('上次使用的模型暂不可用，已选择默认模型');
+  }).catch(()=>{
+    if (epoch===listEpoch && restoringModel) { renderModels([]); toast('模型列表暂不可用，已选择默认模型'); }
+  }).finally(()=>{
+    if (epoch===listEpoch) { restoringModel=false; updateControls(); }
+  });
   try {
-    const data = await request('list?app=' + app);
-    if (epoch !== listEpoch) return;
-    sessions = data.sessions || [];
-    renderModels(data.models || []);
-    projects = (data.projects || []).filter(item => item.id);
-    setMessage('notice', data.notice || '');
-    const current = sessions.find(row => row.id === id);
-    if (current?.title) byId('title').textContent = current.title;
-    if (current) activeSession = current;
-    if (activeSession?.note && byId('warning').hidden) setMessage('warning', activeSession.note);
-  } catch (error) {
-    if (epoch !== listEpoch) return;
-    setMessage('notice', error.message);
-  } finally {
-    if (epoch === listEpoch) {
-      loadingProjects = false;
-      renderProjects();
-      renderList();
-      updateControls();
-    }
+    const data=await cached(path,force?0:12000);
+    if (epoch===listEpoch && (data!==stored || !sessions.length)) applyList(data);
+  } catch(error) {
+    if (epoch!==listEpoch) return;
+    loadingProjects=false;
+    if (!stored) renderList();
+    setMessage('notice', (stored?'正在显示缓存。':'')+error.message);
+    updateControls();
   }
 }
 
@@ -857,64 +937,89 @@ function draftKey() {
   return JSON.stringify([app, id]);
 }
 
-async function selectChat(key, row = null, extra = '', files = []) {
-  if (stream) return;
-  if (app !== key) setAccess(false);
-  const epoch = ++readEpoch;
+function paintHistory(rows) {
+  historyRows=rows;
+  firstRow=rows.length;
+  const box=byId('messages');
+  box.replaceChildren();
+  olderMessages();
+  if (!rows.length && !stream && id) box.append(node('div','hint','这段会话还没有消息'));
+  latest();
+  followImages(box);
+}
+
+async function selectChat(key, row = null, extra = '', files = [], task = null) {
+  const changed=app!==key;
+  if (changed) setAccess(false);
+  if (!task && !runningFor(key,row?.id)) {
+    try { if (stream) sessionStorage.removeItem('relay.lastJob'); } catch {}
+  }
+  const epoch=++readEpoch;
   drawer(false);
-  if (input.value) drafts.set(draftKey(), input.value);
-  else drafts.delete(draftKey());
-  if (attachments.length) fileDrafts.set(draftKey(), attachments);
-  else fileDrafts.delete(draftKey());
-  const changed = app !== key;
+  tabState.set(app,{row:activeSession,job:stream?.job});
+  if (!stream) {
+    if (input.value) drafts.set(draftKey(),input.value);
+    else drafts.delete(draftKey());
+    if (attachments.length) fileDrafts.set(draftKey(),attachments);
+    else fileDrafts.delete(draftKey());
+  }
+  stream=task || runningFor(key,row?.id) || null;
   setClient(key);
-  id = row?.id ?? null;
-  activeSession = row;
-  if (row) groupStates.set(app + ':' + (row.projectId || 'unknown'), true);
+  id=row?.id ?? null;
+  activeSession=row;
+  if (row) groupStates.set(app+':'+(row.projectId || 'unknown'),true);
   if (changed) {
-    byId('search').value = '';
-    setMessage('notice', '');
-    sessions = [];
-    projects = [];
+    byId('search').value='';
+    setMessage('notice','');
+    sessions=[];
+    projects=[];
     loadSessions();
   }
   renderProjects();
-  if (!changed) renderList();
-  byId('title').textContent = row?.title || (id ? '未命名会话' : '新会话');
-  byId('fork').hidden = true;
-  setMessage('warning', row?.note || '');
-  byId('jump').hidden = true;
-  input.value = [drafts.get(draftKey()), extra].filter(Boolean).join('\n\n');
-  attachments = [...(fileDrafts.get(draftKey()) || []), ...files];
+  renderList();
+  renderTasks();
+  showSteps(stream?.steps || (stream ? [stream.stage || '正在连接客户端'] : []));
+  byId('title').textContent=row?.title || stream?.title || (id?'未命名会话':'新会话');
+  byId('fork').hidden=true;
+  setMessage('warning',stream?'':row?.note || '');
+  byId('jump').hidden=true;
+  const draft=draftKey();
+  if (extra || files.length) {
+    drafts.set(draft,[drafts.get(draft),extra].filter(Boolean).join('\n\n'));
+    fileDrafts.set(draft,[...(fileDrafts.get(draft)||[]),...files]);
+    toast('已放入输入框，确认后发送');
+  }
+  input.value=stream?'':drafts.get(draft) || '';
+  attachments=stream?[]:fileDrafts.get(draft) || [];
   renderFiles();
-  reading = id !== null;
-  historyRows = [];
-  firstRow = 0;
-  byId('empty').hidden = reading;
-  byId('messages').replaceChildren();
+  const stored=histories.get(draft);
+  const base=stream?.base || stored?.rows;
+  if (stream && !stream.base && stored) stream.base=stored.rows;
+  reading=!!id && !base && !stream;
+  byId('empty').hidden=!!id || !!stream;
+  paintHistory(base || []);
   resize();
   updateControls();
-  if (extra) toast('已放入输入框，确认后发送');
-  if (!reading) return;
-  byId('messages').append(node('div', 'hint', '正在读取消息…'));
+  if (stream) {
+    mountJob(stream);
+    if (stream.local) failJob(stream,stream);
+    else pollJob(stream);
+    return;
+  }
+  if (!id || (stored && Date.now()-stored.at<12000)) return;
+  const box=byId('messages');
+  if (!stored) box.replaceChildren(node('div','hint','正在读取消息…'));
   try {
-    const data = await request('read?' + new URLSearchParams({ app, id }));
-    if (epoch !== readEpoch) return;
-    byId('messages').replaceChildren();
-    historyRows = data.messages;
-    firstRow = historyRows.length;
-    olderMessages();
-    if (!historyRows.length) byId('messages').append(node('div', 'hint',
-      activeSession?.readOnly ? '没有可读取的本地消息' : '这段会话还没有消息'));
-    reading = false;
-    latest();
-    followImages(byId('messages'));
-  } catch (error) {
-    if (epoch !== readEpoch) return;
-    byId('messages').replaceChildren(node('div', 'hint', '读取失败，请刷新会话'));
-    setMessage('warning', error.message);
+    const data=await request('read?'+new URLSearchParams({app,id}));
+    if (epoch!==readEpoch || stream) return;
+    rememberRows(draft,data.messages);
+    if (!stored || nearBottom()) paintHistory(data.messages);
+  } catch(error) {
+    if (epoch!==readEpoch || stream) return;
+    if (!stored) box.replaceChildren(node('div','hint','读取失败，请刷新会话'));
+    setMessage('warning',error.message);
   } finally {
-    if (epoch === readEpoch) updateControls();
+    if (epoch===readEpoch) { reading=false; updateControls(); }
   }
 }
 
@@ -962,7 +1067,7 @@ async function chooseDestination(key) {
   targetRows = [];
   byId('targets').replaceChildren(node('div', 'hint', '正在读取会话…'));
   try {
-    const data = await request('list?app=' + key);
+    const data = await cached('list?app=' + key,15000);
     if (!dialog.open || key !== destination) return;
     targetRows = data.sessions.filter(row => !row.readOnly && (key !== app || row.id !== id));
     renderList(true);
@@ -996,126 +1101,277 @@ function forwardTo(row) {
   forwardedFiles = [];
 }
 
-async function readStream(response, onDelta) {
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-  while (true) {
-    const { done, value } = await reader.read();
-    buffer += decoder.decode(value, { stream: !done });
-    const lines = buffer.split('\n');
-    buffer = done ? '' : lines.pop();
-    for (const line of lines) {
-      if (!line.trim()) continue;
-      const data = JSON.parse(line);
-      if (data.error) throw requestError(data);
-      if (typeof data.delta === 'string') onDelta(data.delta);
-      if (typeof data.text === 'string') return data;
+const states={running:'进行中',done:'已完成',failed:'失败',stopped:'已停止'};
+function runningFor(key,thread) {
+  if (!thread) return;
+  return [...jobs.values()].find(j=>j.app===key && j.state==='running' && (j.id===thread || j.thread===thread));
+}
+
+function renderTasks() {
+  const bar=byId('tasks');
+  const visible=[...jobs.values()].filter(j=>j.state==='running' || !j.seen)
+    .sort((a,b)=>Number(b.state==='running')-Number(a.state==='running') || b.started-a.started);
+  const signature=JSON.stringify(visible.map(j=>[j.job,j.state,j===stream]));
+  if (signature===bar.dataset.signature) return;
+  bar.dataset.signature=signature;
+  bar.hidden=!visible.length;
+  bar.replaceChildren();
+  for (const j of visible) {
+    const button=node('button','task '+j.state);
+    button.title=j.title;
+    button.setAttribute('aria-current',String(j===stream));
+    button.append(node('b','',clients[j.app].name),node('span','',j.title),node('small','',states[j.state]));
+    button.onclick=()=>openJob(j);
+    bar.append(button);
+  }
+}
+
+function showSteps(steps) {
+  const box=byId('activity');
+  box.hidden=!steps.length;
+  box.querySelector('summary').textContent=steps.at(-1) || '';
+  box.querySelector('ol').replaceChildren(...steps.map(s=>node('li','',s)));
+}
+
+function openJob(j) {
+  if (j.seen && j.state==='done') {
+    selectChat(j.app,{...j.row,id:j.thread,title:j.row?.title || j.title,projectId:j.projectId});
+    return;
+  }
+  if (stream===j) { latest(); return; }
+  try { sessionStorage.setItem('relay.lastJob',j.job); } catch {}
+  const row=j.row || (j.id ? (cache.get('list?app='+j.app)?.data.sessions.find(r=>r.id===j.id) ||
+    {id:j.id,title:j.title,projectId:j.projectId}) : null);
+  selectChat(j.app,row,'',[],j);
+}
+
+function mountJob(j) {
+  const box=byId('messages');
+  box.querySelector('.hint')?.remove();
+  const reply=message('assistant','');
+  reply.classList.add('streaming');
+  reply.querySelector('.actions').hidden=true;
+  renderReply(reply.querySelector('.text'),j.partial || '');
+  box.append(message('user',j.input?.text || j.title,j.input?.files),reply);
+  latest();
+}
+
+let syncing=false;
+async function syncTasks(restore=false) {
+  if (!authenticated || syncing || !online) return;
+  syncing=true;
+  const token=generation, epoch=readEpoch;
+  try {
+    const data=await request('jobs',undefined,AbortSignal.timeout?.(10000));
+    if (token!==generation) return;
+    const found=new Set();
+    let seen=[];
+    try { seen=JSON.parse(sessionStorage.getItem('relay.seenJobs') || '[]'); } catch {}
+    let refresh=false;
+    for (const info of data.jobs) {
+      found.add(info.job);
+      let j=jobs.get(info.job);
+      if (!j) {
+        j={...info,seen:info.state!=='running' && seen.includes(info.job)};
+        jobs.set(j.job,j);
+        refresh=true;
+      } else if (!j.seen && info.version >= (j.version || 0)) {
+        if (j.state!==info.state) {
+          refresh=true;
+          if (j!==stream) toast(clients[j.app].name+' · '+states[info.state]);
+          cache.delete('list?app='+j.app);
+          if (j.id) histories.delete(JSON.stringify([j.app,j.id]));
+        }
+        Object.assign(j,info);
+      }
     }
-    if (done) throw new Error('回复连接中断，请刷新会话确认发送结果。');
+    for (const [key,j] of jobs) {
+      if (found.has(key) || j.sending || (j.local && !j.seen) || j.started>Date.now()-10000) continue;
+      if (j===stream) failJob(j,new Error('任务记录不可用，请刷新会话查看结果。'));
+      jobs.delete(key);
+      refresh=true;
+    }
+    if (refresh) { renderTasks(); renderList(); }
+    if (epoch===readEpoch && !stream && !input.value && !attachments.length) {
+      const current=runningFor(app,id);
+      if (current) openJob(current);
+      else if (restore && !id) {
+        let last;
+        try { last=sessionStorage.getItem('relay.lastJob'); } catch {}
+        const prior=jobs.get(last);
+        if (prior) openJob(prior);
+      }
+    }
+  } catch { /* status() checks login and reconnects without resending prompts. */ }
+  finally { syncing=false; }
+}
+
+async function pollJob(j) {
+  if (!j || stream!==j || j.local || j.sending || j.polling || !authenticated || !online) return;
+  const token=generation;
+  j.polling=true;
+  try {
+    const path='job?job='+j.job+'&v='+(j.painted ?? -1)+(j.input?'':'&input=1');
+    const data=await request(path,undefined,AbortSignal.timeout?.(30000));
+    if (generation!==token || stream!==j || data.unchanged) return;
+    if (data.job!==j.job) throw new Error('任务编号不一致。');
+    const first=!j.input;
+    Object.assign(j,data,{painted:data.version});
+    const follow=nearBottom();
+    const box=byId('messages');
+    if (first) {
+      paintHistory(historyRows);
+      mountJob(j);
+    }
+    showSteps(j.steps);
+    const reply=box.querySelector('.streaming');
+    if (data.state==='running') {
+      renderReply(reply.querySelector('.text'),data.partial);
+      if (follow) latest();
+    } else if (data.state==='done') finishJob(j,reply,follow);
+    else failJob(j,data);
+  } catch(error) {
+    if (token!==generation || j!==stream) return;
+    if (error.status===502 && online && error.message.includes('任务记录')) failJob(j,error);
+    else if (!online) showSteps(['连接中断，正在重连…']);
+  } finally { j.polling=false; }
+}
+
+function releaseJob(j) {
+  stream=null;
+  j.seen=true;
+  try { sessionStorage.setItem('relay.seenJobs',JSON.stringify([...jobs.values()].filter(t=>t.seen).map(t=>t.job).slice(-32))); } catch {}
+  j.base=j.input=j.result=j.partial=undefined;
+  cache.delete('list?app='+app);
+  renderTasks();
+  resize();
+  updateControls();
+  loadSessions(true);
+  try { if (sessionStorage.getItem('relay.lastJob')===j.job) sessionStorage.removeItem('relay.lastJob'); } catch {}
+}
+function finishJob(j,reply,follow) {
+  const final=j.result;
+  const title=j.id && j.id!==final.id ? '分支 · '+byId('title').textContent : byId('title').textContent;
+  id=final.id;
+  activeSession={...activeSession,id,title,projectId:activeSession?.projectId || j.projectId};
+  byId('title').textContent=title;
+  if (activeSession.projectId) groupStates.set(app+':'+activeSession.projectId,true);
+  const answer=message('assistant',final.text,final.files);
+  reply.replaceWith(answer);
+  historyRows=[...historyRows,{role:'user',...j.input},{role:'assistant',text:final.text,files:final.files}];
+  rememberRows(draftKey(),historyRows);
+  if (follow) { latest(); followImages(answer); }
+  showSteps([...j.steps,'已完成 · '+j.steps.length+' 条进度']);
+  input.value=drafts.get(draftKey()) || '';
+  attachments=fileDrafts.get(draftKey()) || [];
+  renderFiles();
+  const needsHistory=!j.base && !!j.id;
+  const epoch=readEpoch;
+  const shown=historyRows;
+  releaseJob(j);
+  if (needsHistory) {
+    // Some CLIs flush their transcript after the final event. Preserve the actual reply.
+    request('read?'+new URLSearchParams({app,id})).then(({messages})=>{
+      if (epoch!==readEpoch || stream || shown!==historyRows) return;
+      const last=messages.findLastIndex(m=>m.role==='user' && m.text===shown.at(-2).text);
+      const prior=last<0?messages:messages.slice(0,last);
+      const merged=[...prior,...shown.slice(-2)];
+      rememberRows(draftKey(),merged);
+      paintHistory(merged);
+    }).catch(()=>{});
+  }
+}
+
+function failJob(j,error) {
+  j.error=error.message || error.error || '任务中断';
+  j.code=error.code;
+  if (j.state!=='stopped') j.state='failed';
+  if (stream!==j) { renderTasks(); return; }
+  if (j.code==='ACCESS_DENIED') setAccess(false);
+  byId('fork').hidden=!(j.code==='CODEX_BUSY' && app==='codex' && id);
+  if (j.partial) byId('messages').querySelector('.streaming')?.replaceWith(message('assistant',j.partial));
+  else paintHistory(historyRows);
+  byId('empty').hidden=!!id || !!j.partial;
+  input.value=j.input?.text || '';
+  attachments=j.input?.files || [];
+  renderFiles();
+  showSteps([]);
+  setMessage('warning',j.error);
+  releaseJob(j);
+}
+
+async function stopJob() {
+  const j=stream;
+  if (!j) return;
+  j.stopping=true;
+  updateControls();
+  if (j.sending) return;
+  try {
+    await request('stop',{job:j.job});
+    pollJob(j);
+  } catch (e) {
+    j.stopping=false;
+    if (stream===j) { updateControls(); toast(e.message); }
   }
 }
 
 async function sendMessage(fork) {
-  const original = input.value;
-  const text = original.trim() ? original : '请阅读并分析附件。';
-  const files = attachments;
   if (stream || byId('send').disabled) return;
-  if (fork && (byId('fork').hidden || app !== 'codex' || !id)) return;
-  byId('fork').hidden = true;
-  const controller = new AbortController();
-  stream = controller;
-  const box = byId('messages');
-  box.querySelector('.hint')?.remove();
-  const reply = message('assistant', '');
-  const content = reply.querySelector('.text');
-  reply.querySelector('.actions').hidden = true;
-  let partial = '';
-  let refresh;
-  function paint() {
-    refresh = undefined;
-    if (controller !== stream) return;
-    const follow = nearBottom();
-    renderReply(content, partial);
-    if (follow) latest();
-  }
-  reply.classList.add('streaming');
-  const outgoing = message('user', text, files);
-  box.append(outgoing, reply);
-  byId('empty').hidden = true;
-  setMessage('warning', '');
+  if (fork && (byId('fork').hidden || app!=='codex' || !id)) return;
+  const text=input.value.trim()?input.value:'请阅读并分析附件。';
+  const files=attachments;
+  const job=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
+  const payload={job,app,id,text,files,model:byId('model').value,effort:byId('effort').value};
+  if (fork) payload.fork=true;
+  if (!id) payload.projectId=project.value;
+  const token=generation;
+  const j={job,app,id,row:activeSession,projectId:activeSession?.projectId || payload.projectId,base:historyRows,
+    title:text.trim().slice(0,56),input:{text,files},state:'running',started:Date.now(),sending:true};
+  ++readEpoch;
+  jobs.set(job,j);
+  stream=j;
+  if (!id) byId('title').textContent=j.title;
+  byId('fork').hidden=true;
+  byId('empty').hidden=true;
+  setMessage('warning','');
   drafts.delete(draftKey());
   fileDrafts.delete(draftKey());
-  attachments = [];
+  input.value='';
+  attachments=[];
   renderFiles();
-  input.value = '';
   resize();
   updateControls();
-  latest();
-  followImages(outgoing);
+  renderTasks();
+  renderList();
+  showSteps(['正在提交任务…']);
+  mountJob(j);
+  let submitted=false;
   try {
-    const payload = { app, id, text, files, model: byId('model').value, effort: byId('effort').value };
-    if (fork) payload.fork = true;
-    if (id === null) payload.projectId = project.value;
     if (fullAccess) {
-      if (app === 'antigravity' || !secureAccess || !relayAccess.enabled()) {
-        setAccess(false);
-        throw new Error('完全访问授权已过期，消息未发送。');
-      }
-      payload.access = 'full';
-      payload.proof = await relayAccess.sign(payload);
-      if (controller !== stream || controller.signal.aborted) return;
-      if (!fullAccess || !payload.proof) throw new Error('完全访问授权已失效，消息未发送。');
+      if (app==='antigravity' || !secureAccess || !relayAccess.enabled()) throw new Error('完全访问授权已过期。');
+      payload.access='full';
+      payload.proof=await relayAccess.sign(payload);
+      if (token!==generation) return;
     }
-    const response = await request('send', payload, controller.signal);
-    const final = await readStream(response, delta => {
-      partial += delta;
-      if (!refresh) refresh = setTimeout(paint, 100);
-    });
-    if (controller !== stream) return;
-    const follow = nearBottom();
-    if (!id) {
-      byId('title').textContent = text.trim().slice(0, 56);
-      activeSession = { id: final.id, projectId: payload.projectId, projectLabel: project.selectedOptions[0].text };
-    } else if (final.id && final.id !== id) {
-      const title = '分支 · ' + byId('title').textContent;
-      byId('title').textContent = title;
-      activeSession = { ...activeSession, id: final.id, title };
-      toast('已切换到新分支');
+    if (j.stopping) throw new Error('已取消发送。');
+    submitted=true;
+    const info=await request('start',payload);
+    if (token!==generation) return;
+    Object.assign(j,info,{sending:false});
+    try { sessionStorage.setItem('relay.lastJob',job); } catch {}
+    if (j.stopping) {
+      try { await request('stop',{job}); } catch { j.stopping=false; updateControls(); toast('未确认停止，请重试'); }
     }
-    id = final.id || id;
-    if (activeSession?.projectId) groupStates.set(app + ':' + activeSession.projectId, true);
-    renderProjects();
-    const answer = message('assistant',final.text,final.files);
-    reply.replaceWith(answer);
-    historyRows.push({ role: 'user', text, files }, { role: 'assistant', text: final.text, files:final.files });
-    if (follow) {
-      latest();
-      followImages(answer);
+    pollJob(j);
+  } catch(error) {
+    if (token!==generation) return;
+    j.sending=false;
+    if (submitted && (!error.status || [503,504].includes(error.status))) {
+      if (stream===j) showSteps(['等待连接恢复，正在确认任务状态…']);
+      return;
     }
-  } catch (error) {
-    if (controller !== stream) return;
-    const conflict = error.code === 'CODEX_BUSY' && app === 'codex' && id !== null;
-    if (error.code === 'ACCESS_DENIED') setAccess(false);
-    if (partial && !conflict) reply.replaceWith(message('assistant',partial));
-    if (conflict || !partial) {
-      outgoing.remove();
-      reply.remove();
-      if (id === null) byId('empty').hidden = false;
-    }
-    byId('fork').hidden = !conflict;
-    input.value = original;
-    attachments = files;
-    renderFiles();
-    setMessage('warning', controller.signal.aborted ? '已停止接收回复' : error.message);
-  } finally {
-    clearTimeout(refresh);
-    if (stream === controller) {
-      stream = null;
-      resize();
-      updateControls();
-      loadSessions();
-    }
+    j.local=true;
+    failJob(j,error);
   }
 }
 
@@ -1132,7 +1388,7 @@ input.onkeydown = event => {
   event.preventDefault();
   byId('compose').requestSubmit();
 };
-byId('stop').onclick = () => stream?.abort();
+byId('stop').onclick = stopJob;
 byId('search').oninput = () => renderList();
 project.onchange = () => {
   projectChoices.set(app, project.value);
@@ -1159,7 +1415,8 @@ byId('new').onclick = byId('quick-new').onclick = () => {
 byId('refresh').onclick = async () => {
   await status();
   if (!authenticated || stream || !online) return;
-  loadSessions();
+  histories.delete(draftKey());
+  loadSessions(true);
   if (id) selectChat(app, { ...activeSession, id, title: byId('title').textContent });
 };
 byId('menu').onclick = () => drawer(true);
@@ -1174,7 +1431,12 @@ byId('jump').onclick = latest;
 window.addEventListener('online', () => { if (authenticated) status(); });
 window.addEventListener('offline', () => setOnline(false));
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && authenticated) status();
+  if (!document.hidden && authenticated) { status(); syncTasks(); pollJob(stream); }
 });
-setInterval(() => { if (authenticated && !document.hidden) status(); }, 15000);
+setInterval(() => { if (authenticated && !document.hidden) {
+  if (!online) status();
+  else syncTasks();
+} }, 3500);
+setInterval(() => { if (authenticated && online && !document.hidden) loadSessions(); }, 30000);
+setInterval(() => { if (authenticated && online && !document.hidden) pollJob(stream); }, 650);
 status();

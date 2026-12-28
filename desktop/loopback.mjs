@@ -8,8 +8,8 @@ const address = '127.0.0.1';
 const localPort = 18444;
 const localHost = address + ':' + localPort;
 const localOrigin = 'http://' + localHost;
-const getPaths = new Set(['/', '/app.js', '/markdown-it.min.js', '/files.js', '/relay.svg', '/access.js', '/style.css', '/lucide.min.js', '/nacl.min.js', '/lan.js', '/api/status', '/api/quota', '/api/list', '/api/read']);
-const postPaths = new Set(['/api/login', '/api/logout', '/api/send', '/api/ticket', '/api/unlock']);
+const getPaths = new Set(['/', '/app.js', '/markdown-it.min.js', '/files.js', '/relay.svg', '/access.js', '/style.css', '/lucide.min.js', '/nacl.min.js', '/lan.js', '/api/status', '/api/jobs','/api/job','/api/models','/api/quota', '/api/list', '/api/read']);
+const postPaths = new Set(['/api/login', '/api/logout', '/api/start','/api/stop','/api/send', '/api/ticket', '/api/unlock']);
 const responseHeaders = [
   'content-type', 'cache-control', 'content-security-policy', 'x-content-type-options', 'referrer-policy',
 ];

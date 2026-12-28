@@ -143,7 +143,7 @@ export async function models() {
 }
 
 // The print interface accepts text. ACP also accepts native image content blocks.
-async function sendImages({cwd,signal,model,session,text,images,onDelta,effort}) {
+async function sendImages({cwd,signal,model,session,text,images,onDelta,effort,events}) {
   const args = ['--settings',JSON.stringify({permissions}),'acp','--stdio','--sandbox','--include-default-customizations=false'];
   const child = spawn(executable(),args,{cwd,windowsHide:true,signal});
   child.stderr.resume();
@@ -151,7 +151,7 @@ async function sendImages({cwd,signal,model,session,text,images,onDelta,effort})
   child.on('error',()=>lines.close());
   child.stdin.on('error',()=>child.kill());
   const iterator = lines[Symbol.asyncIterator]();
-  const timeout = setTimeout(()=>child.kill(),300000);
+  const timeout = setTimeout(()=>child.kill(),7200000);
   const files = [];
   let seq = 0, answer = '';
   const write = value => child.stdin.write(JSON.stringify({jsonrpc:'2.0',...value}) + '\n');
@@ -169,6 +169,8 @@ async function sendImages({cwd,signal,model,session,text,images,onDelta,effort})
         continue;
       }
       const update = event.params?.update;
+      if (method==='session/prompt' && event.params?.sessionId===params.sessionId &&
+          ['tool_call','tool_call_update'].includes(update?.sessionUpdate)) events?.stage('工具 · '+(update.kind || '操作')+' · '+(update.status || '进行中'));
       if (method === 'session/prompt' && event.params?.sessionId === params.sessionId &&
           update?.sessionUpdate === 'agent_message_chunk') {
         if (update.content?.type === 'text') {
@@ -192,6 +194,7 @@ async function sendImages({cwd,signal,model,session,text,images,onDelta,effort})
       ({sessionId} = await call('session/new',options));
     }
     if (!uuid.test(sessionId)) throw new Error('Antigravity 未返回有效会话。');
+    events?.thread('cli:'+sessionId);
     if (model !== 'default') await call('session/set_model',{sessionId,modelId:model});
     if (effort) {
       const result = await call('session/set_config_option',{sessionId,configId:'thought_level',value:effort});
@@ -211,10 +214,11 @@ async function sendImages({cwd,signal,model,session,text,images,onDelta,effort})
   }
 }
 
-export async function send(id,text,onDelta,signal,model='default',cwd,fork,access,images=[],effort) {
+export async function send(id,text,onDelta,signal,model='default',cwd,fork,access,images=[],effort,events) {
+  events?.stage('正在连接 Antigravity');
   const binary = executable();
   const args=['--input-format','stream-json','--output-format','stream-json',
-    '--disable-slash-commands','--settings',JSON.stringify({permissions}),'--print-timeout','5m'];
+    '--disable-slash-commands','--settings',JSON.stringify({permissions}),'--print-timeout','120m'];
   if (model!=='default') args.push('--model',model);
   if (effort) args.push('--effort',effort);
   const session=id ? identify(id) : null;
@@ -246,7 +250,7 @@ export async function send(id,text,onDelta,signal,model='default',cwd,fork,acces
     }
   }
   signal.throwIfAborted();
-  if (images.length) return sendImages({cwd,signal,model,session,text,images,onDelta,effort});
+  if (images.length) return sendImages({cwd,signal,model,session,text,images,onDelta,effort,events});
   const cli=spawn(binary,args,{cwd,shell:false,windowsHide:true,signal,stdio:['pipe','pipe','pipe']});
   let failed=false;
   cli.on('error',()=>{ failed=true; });
@@ -258,6 +262,8 @@ export async function send(id,text,onDelta,signal,model='default',cwd,fork,acces
   for await (const line of lines) {
     let event;
     try {event=JSON.parse(line);} catch {continue;}
+    if (event.event==='tool_call') events?.stage('调用 · '+(event.name || '工具'));
+    if (event.event==='tool_result') events?.stage('工具执行完成');
     if (event.event==='result') result=event.result;
   }
   signal.throwIfAborted();

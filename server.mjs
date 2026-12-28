@@ -194,7 +194,7 @@ async function handle(req,res) {
     if (req.headers.origin !== expectedOrigin || req.headers['content-type']?.split(';')[0]!=='application/json') {
       return fail(res,403,'请求来源或类型不符。');
     }
-    const big = lan || (path === '/api/send' && sessions.get(token)?.ip === ip);
+    const big = lan || (['/api/send','/api/start'].includes(path) && sessions.get(token)?.ip === ip);
     const limit = big ? 13 * 1024 * 1024 : 300000;
     if (Number(req.headers['content-length']) > limit) return fail(res,413,'消息太长。');
     const chunks = [];
@@ -241,11 +241,12 @@ async function handle(req,res) {
       return json(res,200,{ok:true});
     }
   }
-  const action = new Map([['GET /api/quota','quota'],['GET /api/list','list'],['GET /api/read','read'],['POST /api/send','send'],
+  const action = new Map([['POST /api/start','send'],['GET /api/jobs','jobs'],['GET /api/job','job'],['POST /api/stop','stop'],
+    ['GET /api/models','models'],['GET /api/quota','quota'],['GET /api/list','list'],['GET /api/read','read'],['POST /api/send','send'],
     ['POST /api/ticket','ticket'],['POST /api/unlock','unlock']]).get(method+' '+path);
   if (!action) return fail(res,404,'无此接口。');
   const authorizing = action === 'ticket' || action === 'unlock';
-  const app = action === 'ticket' ? 'codex' : method === 'POST' ? body.app : url.searchParams.get('app');
+  const app = ['ticket','jobs','job','stop'].includes(action) ? 'codex' : method === 'POST' ? body.app : url.searchParams.get('app');
   const access = action === 'send' && body.access !== undefined ? body.access : 'read';
   if (!['read','full'].includes(access) || (access === 'full' && !['codex','claude'].includes(app))) {
     return fail(res,400,'权限参数无效。');
@@ -289,11 +290,13 @@ async function handle(req,res) {
   const timeout=setTimeout(()=>cancel(key,'等待本机响应超时。'), action==='send'?600000:60000);
   pending.set(key,{action,res,session:token,timeout});
   res.on('close',()=>cancel(key));
-  if (action==='send') {
+  if (action==='send' && path==='/api/send') {
     res.setHeader('Content-Type','application/x-ndjson; charset=utf-8');
     res.flushHeaders();
   }
   notify({key,action,app,id,projectId,fork,access,proof:body.proof,scope:lan?undefined:session.scope,
+    owner:session.scope,background:path==='/api/start',job:method==='POST'?body.job:url.searchParams.get('job'),
+    version:Number(url.searchParams.get('v') ?? -1),includeInput:url.searchParams.has('input'),
     text:body.text,model,effort,files});
 }
 function tlsOptions(dir = existsSync('private/public-tls') ? 'private/public-tls' : 'private') {

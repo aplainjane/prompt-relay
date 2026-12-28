@@ -160,6 +160,17 @@ header { flex: none; height: 64px; border-bottom: 1px solid var(--line); padding
 header h1 { font-weight: 500; font-size: 14px; flex: 1; }
 #notice, .hint { font-size: 13px; color: var(--muted); padding: 12px; text-align: center; overflow-wrap: anywhere; }
 #notice { background: #fffae9; color: #845615; max-height: 20dvh; overflow-y: auto; }
+#tasks { display: flex; flex: none; gap: 8px; overflow-x: auto; padding: 8px 16px; border-bottom: 1px solid var(--line); scrollbar-width: thin; }
+.task { background: var(--wash); border: 1px solid transparent; font-size: 12px; gap: 7px; padding: 6px 10px; }
+.task[aria-current=true] { background: var(--soft); color: var(--accent); }
+.task span { max-width: min(26vw, 165px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task small { color: var(--accent); font-size: 11px; }
+.task.failed small { color: #b23215; }
+.task.running::before, .entry.busy::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex: none; }
+#activity { flex: none; color: var(--muted); padding: 7px 16px; font-size: 12px; background: var(--wash); }
+#activity summary { cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#activity ol { margin: 6px 0 0; max-height: 21dvh; overflow: auto; padding-left: 26px; overflow-wrap: anywhere; }
+#activity li { padding: 3px 0; }
 #scroll { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; overflow-anchor: none; }
 #empty { min-height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 30px 12px; }
 #empty h2 { font-weight: 600; font-size: 23px; text-align: center; margin: 17px 0 22px; }

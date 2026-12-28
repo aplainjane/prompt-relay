@@ -8,10 +8,10 @@ import { createInterface } from 'node:readline';
 const disabled = ['apps', 'plugins', 'computer_use', 'hooks',
   'multi_agent', 'multi_agent_v2', 'skill_mcp_dependency_install'];
 const args = [
-  'app-server', '--stdio', '-c', 'thread_unload_delay_secs=0', '-c', 'mcp_servers={}', '-c', 'mcp_servers.node_repl.enabled=false',
+  'app-server', '--stdio', '-c', 'thread_unload_delay_secs=0',
   ...disabled.flatMap(feature => ['--disable', feature]),
 ];
-const readArgs = [...args, '-c', 'web_search="disabled"', '--disable', 'shell_tool', '--disable', 'unified_exec'];
+const readArgs = [...args, '-c', 'mcp_servers={}', '-c', 'mcp_servers.node_repl.enabled=false', '-c', 'web_search="disabled"', '--disable', 'shell_tool', '--disable', 'unified_exec'];
 const fullArgs = [...args, '-c', 'web_search="live"', '--enable', 'shell_tool', '--enable', 'unified_exec'];
 const filter = { currentAccountOnly: true, modelProviders: [], sourceKinds: ['cli', 'vscode', 'appServer'] };
 
@@ -43,7 +43,7 @@ async function withServer(work, signal, full = false) {
   const stop = () => child.kill();
   child.on('error', () => lines.close());
   child.stdin.on('error', stop);
-  const timer = setTimeout(stop, signal ? 600_000 : 45_000);
+  const timer = setTimeout(stop, signal ? 7200000 : 45_000);
   let requestId = 0;
   let activeTurn;
   let interruptTimer;
@@ -187,7 +187,7 @@ function busyThread() {
     { code: 'CODEX_BUSY' });
 }
 
-export async function send(id, text, onDelta, signal, model = 'default', cwd, fork = false, access = 'read', images = [], effort) {
+export async function send(id, text, onDelta, signal, model = 'default', cwd, fork = false, access = 'read', images = [], effort, events) {
   const full = access === 'full';
   return withServer(async (call, next, workspace) => {
     const policy = { sandbox: full ? 'danger-full-access' : 'read-only', approvalPolicy: 'never' };
@@ -203,9 +203,14 @@ export async function send(id, text, onDelta, signal, model = 'default', cwd, fo
     if ((original && (threadId === id) === fork) || resolve(result.cwd).toLowerCase() !== resolve(target).toLowerCase()) {
       throw new Error('Codex 未确认指定会话或工作目录，消息未发送。');
     }
-    const mcp = await call('mcpServerStatus/list', {});
+    events?.thread(threadId);
+    const mcp = await call('mcpServerStatus/list', {threadId});
+    if (full) for (const server of mcp.data) {
+      const count=Object.keys(server.tools || {}).length;
+      events?.stage('MCP · '+server.name+(count ? ' · '+count+' 个工具' : ' · 暂无可用工具'));
+    }
     if (result.sandbox.type !== sandboxPolicy.type || (!full && result.sandbox.networkAccess) || result.approvalPolicy !== 'never'
-      || mcp.nextCursor || mcp.data.some(server => Object.keys(server.tools).length)) {
+      || (!full && (mcp.nextCursor || mcp.data.some(server => Object.keys(server.tools).length)))) {
       throw new Error('Codex 未进入所选权限模式，消息未发送。');
     }
     const { turn } = await call('turn/start', {
@@ -213,12 +218,22 @@ export async function send(id, text, onDelta, signal, model = 'default', cwd, fo
       input: [{ type: 'text', text }, ...images.map(i => ({ type: 'image', url: 'data:' + i.type + ';base64,' + i.data }))],
       sandboxPolicy,
     });
+    events?.stage('正在处理请求');
     let answer = '';
     const completed = [];
     const commentary = new Set();
     while (true) {
       const { method, params } = await next();
       if (params?.threadId !== threadId || (params.turnId ?? params.turn?.id) !== turn.id) continue;
+      if (method === 'item/started' || method === 'item/completed') {
+        const item=params.item;
+        const label={commandExecution:'执行命令',fileChange:'修改文件',webSearch:'搜索网页',
+          imageGeneration:'生成图片',imageView:'查看图片',collabAgentToolCall:'协作任务',
+          mcpToolCall:'MCP · '+item.server+' / '+item.tool,dynamicToolCall:'工具 · '+item.tool}[item.type];
+        if (label) events?.stage(label+' · '+(method==='item/started'?'进行中':
+          (['failed','declined'].includes(item.status)||item.exitCode>0?'失败':'完成')));
+        if (method==='item/completed' && item.type==='agentMessage' && item.phase==='commentary') events?.stage(item.text);
+      }
       if (method === 'item/started' && params.item.phase === 'commentary') commentary.add(params.item.id);
       if (method === 'item/agentMessage/delta' && !commentary.has(params.itemId)) {
         answer += params.delta;

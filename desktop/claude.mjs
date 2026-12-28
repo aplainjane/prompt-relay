@@ -382,7 +382,7 @@ export function claudeTools(access) {
     '--permission-prompts','none','--no-chrome'];
 }
 
-export async function send(id, text, onDelta, signal, model = 'default', cwd, fork, access, images = [], effort) {
+export async function send(id, text, onDelta, signal, model = 'default', cwd, fork, access, images = [], effort, events) {
   if (typeof text !== 'string' || !text.trim()) throw new Error('请输入消息');
   const { expected, host, options } = resolveTurn(await inventory(signal), id, cwd);
   const args = [
@@ -393,7 +393,9 @@ export async function send(id, text, onDelta, signal, model = 'default', cwd, fo
   if (model !== 'default') args.push('--model', model);
   if (effort) args.push('--effort', effort);
   if (images.length) args.push('--input-format', 'stream-json');
-  const timeout = AbortSignal.timeout(300000);
+  const timeout = AbortSignal.timeout(7200000);
+  events?.thread(expected);
+  events?.stage('正在连接 Claude Code');
   const child = spawn(executable(), args, {
     cwd: host, shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
@@ -422,7 +424,14 @@ export async function send(id, text, onDelta, signal, model = 'default', cwd, fo
           Array.isArray(event.mcp_servers) && !event.mcp_servers.some(s => s.name === 'computer' && s.status === 'connected')) {
         throw new Error('Claude Cage 未连接 computer 工具，请检查 Cage 主机工具是否开启，再刷新会话。');
       }
-      if (event.type === 'assistant' && Array.isArray(event.message?.content)) replyFiles(event.message.content,files);
+      if (event.type === 'system' && event.subtype === 'init') events?.stage(access==='full'?'MCP · computer 已连接':'正在生成回复');
+      if (event.type === 'assistant' && Array.isArray(event.message?.content)) {
+        replyFiles(event.message.content,files);
+        for (const b of event.message.content) if (b.type==='tool_use') events?.stage('调用 · '+b.name);
+      }
+      if (event.type==='user' && Array.isArray(event.message?.content)) {
+        for (const b of event.message.content) if (b.type==='tool_result') events?.stage(b.is_error?'工具调用失败':'工具执行完成');
+      }
       if (event.type === 'result') result = event;
       const delta = event.event?.delta;
       if (event.type === 'stream_event' && delta?.type === 'text_delta' && typeof delta.text === 'string') {
