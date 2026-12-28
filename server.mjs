@@ -154,7 +154,9 @@ let uploads = 0;
 async function handle(req,res) {
   res.setHeader('Cache-Control','no-store');
   res.setHeader('X-Content-Type-Options','nosniff');
-  res.setHeader('Referrer-Policy','no-referrer');
+  // WebKit sends Origin: null on same-origin POSTs under no-referrer.
+  // Keep the origin available to our API and suppress referrers off-site.
+  res.setHeader('Referrer-Policy','same-origin');
   res.setHeader('Content-Security-Policy',"default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'");
   const ip = req.socket.remoteAddress;
   if (networks && (!isIPv4(ip) || !allowedSources.check(ip))) return fail(res,403,'请从允许的网络访问。');
