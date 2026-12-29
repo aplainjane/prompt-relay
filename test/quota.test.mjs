@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {cageQuota,codexQuota,gatewayQuota,agyQuota} from '../desktop/quota.mjs';
+import {cageQuota,codexQuota,gatewayQuota,agyQuota} from '../desktop/clients/quota.mjs';
 
 test('Cage labels cached readings and never substitutes a check time for an observation',()=>{
   const now=Math.floor(Date.now()/1000);

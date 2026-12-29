@@ -1,5 +1,5 @@
-import { browserReady } from './browser.mjs';
-import { serverName, stdioServer } from './browser-tools.mjs';
+import { browserReady } from '../browser/service.mjs';
+import { serverName, stdioServer } from '../browser/tools.mjs';
 import { codexQuota, gatewayUsage } from './quota.mjs';
 import { codexCommands, slash } from './commands.mjs';
 import { codexOutputs } from './replies.mjs';

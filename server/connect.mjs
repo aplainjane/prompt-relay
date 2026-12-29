@@ -2,7 +2,7 @@ import {connect} from 'node:net';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 
-process.chdir(fileURLToPath(new URL('.',import.meta.url)));
+process.chdir(fileURLToPath(new URL('../',import.meta.url)));
 execFileSync('/usr/bin/systemctl',['--user','start','prompt-relay.service'],{timeout:15000});
 const pipe=connect('private/bridge.sock');
 pipe.on('error',()=>process.exit(1));

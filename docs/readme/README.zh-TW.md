@@ -1,14 +1,14 @@
 <p align="center">
-  <img src="public/relay.svg" width="84" alt="Prompt Relay">
+  <img src="../../public/relay.svg" width="84" alt="Prompt Relay">
 </p>
 <h1 align="center">Prompt Relay</h1>
 <p align="center">
-  <a href="README.md">简体中文</a> · <strong>繁體中文</strong> · <a href="README.en.md">English</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a>
+  <a href="../../README.md">简体中文</a> · <strong>繁體中文</strong> · <a href="README.en.md">English</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a>
 </p>
 <p align="center"><strong>用手機或 Mac 遠端操作 Windows 工作站上的 AI 程式設計助手</strong></p>
 <p align="center">打開瀏覽器，接續電腦上的對話、查看執行進度，隨時補充指示。</p>
 <p align="center">
-  <a href="#使用範例">使用範例</a> · <a href="#支援的用戶端">支援的用戶端</a> · <a href="docs/deployment.md">部署指南（簡中）</a> · <a href="docs/deployment.md#日常使用">啟動與維護</a>
+  <a href="#使用範例">使用範例</a> · <a href="#支援的用戶端">支援的用戶端</a> · <a href="../deployment.md">部署指南（簡中）</a> · <a href="../deployment.md#日常使用">啟動與維護</a>
 </p>
 
 離開座位時，電腦上的 Codex 還在跑測試。用手機打開 **Prompt Relay**，找到剛才的專案，就能查看哪些測試已經跑完。突然想起有個檔案不能動，直接補上一句「保留原本的設定檔」。手機鎖定螢幕後，工作站仍會繼續執行任務。
@@ -18,9 +18,10 @@ Prompt Relay 是一套可自行架設的遠端 AI 工作台，讓你在同一個
 - **沿用原本的開發環境**　專案、工具和用戶端登入狀態都留在工作站。手機、平板和 Mac 只需要瀏覽器，無須另外安裝開發工具或同步程式碼。
 - **換裝置也能接著做**　依專案資料夾瀏覽歷史對話、傳送截圖、下載產生的檔案。授權後，Codex、Claude Cage 和 Antigravity 可以在工作站上執行指令和修改程式碼。
 - **同時追蹤多項任務**　請一個助手改程式，另一個檢查方案。你可以切換對話、補充需求或停止個別任務。
+- **和 AI 共用一個瀏覽器**　瀏覽器在工作站上執行。需要登入或確認時由你操作，填表、上傳和檢查網頁可以交給 AI，隨時切換。[使用方法](../deployment.md#共用浏览器)
 - **自行管理連線方式**　工作站主動連到你管理的伺服器，Windows 不必開放連入連接埠。可在內網部署，也能透過自己的 VPN 遠端存取。
 
-![工作台左側依專案整理對話，右側顯示圖片、文件和模型選項](docs/images/workbench.png)
+![工作台左側依專案整理對話，右側顯示圖片、文件和模型選項](../images/workbench.png)
 
 ## 使用範例
 
@@ -67,10 +68,10 @@ Prompt Relay 是一套可自行架設的遠端 AI 工作台，讓你在同一個
 
 準備一台已安裝所需用戶端的 Windows 工作站，以及一台信任的 Linux 伺服器。手機或 Mac 必須能連上伺服器。若只部署在內網，外出時請先連上 VPN。
 
-1. 依照[部署指南](docs/deployment.md#新部署)啟動網頁服務，設定 [Windows 登入時自動啟動](docs/deployment.md#windows-登录自启动)。內網可用 [DuckDNS 申請 HTTPS 憑證](docs/deployment.md#duckdns-域名证书)。可從公網驗證時，也能[申請 IP 憑證](docs/deployment.md#申请公网-ip-证书)。
+1. 依照[部署指南](../deployment.md#新部署)啟動網頁服務，設定 [Windows 登入時自動啟動](../deployment.md#windows-登录自启动)。內網可用 [DuckDNS 申請 HTTPS 憑證](../deployment.md#duckdns-域名证书)。可從公網驗證時，也能[申請 IP 憑證](../deployment.md#申请公网-ip-证书)。
 2. 在工作站打開[本機入口](http://127.0.0.1:18444/)，用一次性初始化碼設定帳號和密碼。舊版使用者可用原存取密碼升級。
-3. 在手機或 Mac 打開[伺服器入口](docs/deployment.md#访问)，用同一帳號登入，看到「已连接」即可使用。
+3. 在手機或 Mac 打開[伺服器入口](../deployment.md#访问)，用同一帳號登入，看到「已连接」即可使用。
 
-建議使用受信任的 HTTPS 連線，HTTP 僅適合可信任的區域網路。Codex、Claude Cage 和 Antigravity 預設為唯讀。開啟[完整存取權限](docs/deployment.md#完全访问)時需再次輸入工作台密碼，授權適用於該用戶端的所有對話。重新登入後，首次進入曾開啟完整存取的用戶端時會提示驗證密碼。
+建議使用受信任的 HTTPS 連線，HTTP 僅適合可信任的區域網路。Codex、Claude Cage 和 Antigravity 預設為唯讀。開啟[完整存取權限](../deployment.md#完全访问)時需再次輸入工作台密碼，授權適用於該用戶端的所有對話。重新登入後，首次進入曾開啟完整存取的用戶端時會提示驗證密碼。
 
-[帳號管理](docs/deployment.md#创建账号与重置密码) · [附件儲存位置](docs/deployment.md#模型和附件) · [接續對話](docs/deployment.md#项目与续聊)
+[帳號管理](../deployment.md#创建账号与重置密码) · [附件儲存位置](../deployment.md#模型和附件) · [接續對話](../deployment.md#项目与续聊)

@@ -1,14 +1,14 @@
 <p align="center">
-  <img src="public/relay.svg" width="84" alt="Prompt Relay">
+  <img src="../../public/relay.svg" width="84" alt="Prompt Relay">
 </p>
 <h1 align="center">Prompt Relay</h1>
 <p align="center">
-  <a href="README.md">简体中文</a> · <a href="README.zh-TW.md">繁體中文</a> · <a href="README.en.md">English</a> · <a href="README.ja.md">日本語</a> · <strong>한국어</strong>
+  <a href="../../README.md">简体中文</a> · <a href="README.zh-TW.md">繁體中文</a> · <a href="README.en.md">English</a> · <a href="README.ja.md">日本語</a> · <strong>한국어</strong>
 </p>
 <p align="center"><strong>휴대폰이나 Mac에서 Windows 워크스테이션의 AI 코딩 에이전트를 원격으로 사용하세요</strong></p>
 <p align="center">브라우저에서 기존 대화를 이어 가고, 실행 과정을 확인하고, 작업 도중에도 지시를 추가할 수 있습니다.</p>
 <p align="center">
-  <a href="#휴대폰에서-사용하기">사용 예시</a> · <a href="#지원하는-클라이언트">지원 클라이언트</a> · <a href="#시작하기">시작하기</a> · <a href="docs/deployment.md">배포 가이드(중국어)</a>
+  <a href="#휴대폰에서-사용하기">사용 예시</a> · <a href="#지원하는-클라이언트">지원 클라이언트</a> · <a href="#시작하기">시작하기</a> · <a href="../deployment.md">배포 가이드(중국어)</a>
 </p>
 
 Codex에 테스트를 맡기고 자리를 비운 뒤, 수정하면 안 되는 파일이 생각났나요? 휴대폰에서 **Prompt Relay**를 열어 프로젝트를 찾으면 테스트 진행 상황을 볼 수 있습니다. 작업 도중에 “기존 설정 파일은 그대로 둬”라고 보내세요. 휴대폰 화면을 잠가도 워크스테이션은 계속 작업합니다.
@@ -18,9 +18,10 @@ Prompt Relay는 **Codex, Claude Cage, Antigravity**를 한 화면에서 사용�
 - **기존 개발 환경을 그대로 사용합니다.** 프로젝트와 도구, 로그인된 클라이언트는 워크스테이션에 있습니다. 휴대폰이나 태블릿, Mac에서는 브라우저만 있으면 됩니다.
 - **다른 기기에서 이어서 작업합니다.** 프로젝트 폴더별로 이전 대화를 찾고, 스크린샷을 보내고, 생성된 파일을 내려받을 수 있습니다. 권한을 부여하면 Codex, Claude Cage, Antigravity가 워크스테이션에서 명령을 실행하고 코드를 수정할 수 있습니다.
 - **여러 작업을 동시에 관리합니다.** 한 에이전트에 구현을 맡기고 다른 에이전트에 검토를 요청하세요. 대화를 전환하거나 특정 작업에만 지시를 추가하고 중지할 수 있습니다.
+- **AI와 브라우저 하나를 함께 사용합니다.** 브라우저는 워크스테이션에서 실행됩니다. 로그인과 확인은 직접 하고, 양식 입력, 업로드, 페이지 점검은 AI에게 맡길 수 있습니다. [사용 방법](../deployment.md#共用浏览器)
 - **접속 경로를 직접 관리합니다.** 워크스테이션에서 서버로 연결하므로 Windows에 인바운드 포트를 열 필요가 없습니다. 내부망에서 운영하고 외부에서는 VPN으로 접속할 수 있습니다.
 
-![프로젝트별 대화 목록, 첨부 파일, 모델 선택 화면](docs/images/workbench.png)
+![프로젝트별 대화 목록, 첨부 파일, 모델 선택 화면](../images/workbench.png)
 
 ## 휴대폰에서 사용하기
 
@@ -67,10 +68,10 @@ Prompt Relay는 **Codex, Claude Cage, Antigravity**를 한 화면에서 사용�
 
 필요한 클라이언트가 설치된 Windows 워크스테이션과 신뢰할 수 있는 Linux 서버를 준비합니다. 서버를 내부망에만 배포했다면 외부에서는 먼저 VPN에 연결하세요.
 
-1. [배포 가이드](docs/deployment.md#新部署)에 따라 웹 서비스를 실행하고 [Windows 로그인 시 자동 시작](docs/deployment.md#windows-登录自启动)을 설정합니다. 인증서는 [DuckDNS와 HTTPS](docs/deployment.md#duckdns-域名证书) 또는 [IP 인증서](docs/deployment.md#申请公网-ip-证书) 안내를 참고하세요.
+1. [배포 가이드](../deployment.md#新部署)에 따라 웹 서비스를 실행하고 [Windows 로그인 시 자동 시작](../deployment.md#windows-登录自启动)을 설정합니다. 인증서는 [DuckDNS와 HTTPS](../deployment.md#duckdns-域名证书) 또는 [IP 인증서](../deployment.md#申请公网-ip-证书) 안내를 참고하세요.
 2. 워크스테이션에서 [로컬 설정 페이지](http://127.0.0.1:18444/)를 열고 일회용 초기화 코드로 계정을 만듭니다. 이전 버전에서 업그레이드할 때는 기존 접속 비밀번호를 사용합니다.
-3. 휴대폰이나 Mac에서 [서버 주소](docs/deployment.md#访问)를 열고 같은 계정으로 로그인합니다. “已连接”이 표시되면 연결된 것입니다.
+3. 휴대폰이나 Mac에서 [서버 주소](../deployment.md#访问)를 열고 같은 계정으로 로그인합니다. “已连接”이 표시되면 연결된 것입니다.
 
-신뢰할 수 있는 HTTPS 연결을 권장합니다. HTTP는 신뢰할 수 있는 내부망에서만 사용하세요. Codex, Claude Cage, Antigravity의 기본 설정은 읽기 전용입니다. [전체 액세스](docs/deployment.md#完全访问)를 켤 때 비밀번호를 다시 입력하면 해당 클라이언트의 모든 대화에 적용됩니다. 다시 로그인한 뒤에는 전체 액세스를 사용했던 클라이언트를 처음 열 때 비밀번호를 다시 확인합니다.
+신뢰할 수 있는 HTTPS 연결을 권장합니다. HTTP는 신뢰할 수 있는 내부망에서만 사용하세요. Codex, Claude Cage, Antigravity의 기본 설정은 읽기 전용입니다. [전체 액세스](../deployment.md#完全访问)를 켤 때 비밀번호를 다시 입력하면 해당 클라이언트의 모든 대화에 적용됩니다. 다시 로그인한 뒤에는 전체 액세스를 사용했던 클라이언트를 처음 열 때 비밀번호를 다시 확인합니다.
 
-[계정 관리](docs/deployment.md#创建账号与重置密码) · [첨부 파일 저장 위치](docs/deployment.md#模型和附件) · [대화 이어 가기](docs/deployment.md#项目与续聊) · [유지 관리](docs/deployment.md#日常使用)
+[계정 관리](../deployment.md#创建账号与重置密码) · [첨부 파일 저장 위치](../deployment.md#模型和附件) · [대화 이어 가기](../deployment.md#项目与续聊) · [유지 관리](../deployment.md#日常使用)

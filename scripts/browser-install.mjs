@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import yauzl from 'yauzl';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const pin = JSON.parse(readFileSync(join(root,'desktop','browser-version.json'),'utf8'));
+const pin = JSON.parse(readFileSync(join(root,'desktop','browser','version.json'),'utf8'));
 const target = join(root,'browser',pin.version);
 const executable = join(target,...pin.executable.split('/'));
 

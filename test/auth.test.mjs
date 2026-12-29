@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, existsSync, writeFileSync, rmSync } from 'no
 import { randomBytes, pbkdf2Sync } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { accountStore } from '../auth.mjs';
+import { accountStore } from '../server/auth.mjs';
 
 function temporary(t) {
   const dir = mkdtempSync(join(tmpdir(), 'relay-test-'));

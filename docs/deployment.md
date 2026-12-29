@@ -2,6 +2,24 @@
 
 [返回首页](../README.md)
 
+## 目录结构
+
+```text
+server/            Linux 服务端：网页服务、账号、局域网加密、SSH 连接入口
+desktop/           Windows 连接器：bridge.mjs 是入口，另有授权、任务和项目管理
+  clients/         Codex、Claude Cage、Antigravity 的接入，以及指令、额度、模型和回复处理
+  browser/         共用浏览器、提供给 AI 的 MCP 工具、固定的内核版本
+  files/           附件和文档读取
+public/            网页界面。vendor/ 由 npm run assets 生成，不入库
+deploy/linux/      systemd 模板、HTTPS 证书、443 端口和密码重置脚本
+deploy/windows/    登录自启动、DuckDNS 令牌脚本
+scripts/           安装时使用的脚本：网页依赖、浏览器内核
+test/              自动测试，用 npm test 运行
+docs/              部署指南、图片和其他语言的 README
+```
+
+本机文件的位置不变，均不入库：根目录的 `.env` 和 `private/`，`desktop/` 中的 `agy.exe` 和 `relay-ca.pem`。浏览器内核下载到根目录的 `browser/`。
+
 ## 新部署
 
 服务端使用 Linux、用户级 systemd、OpenSSL、Node.js 22.13+。Windows 使用 Node.js 24 和 OpenSSH，预先配置可无交互连接的 SSH 主机，核对并保存主机密钥。示例目录为服务器的 `~/prompt-relay`。若修改目录，同步修改服务模板和 Windows 的 `RELAY_DIR`。
@@ -11,7 +29,7 @@
 3. 检查服务模板中的工作目录和 Node 路径，按以下命令注册服务。连接器使用服务器的 `/usr/bin/node`。
 
 ```sh
-cp prompt-relay.service.example prompt-relay.service
+cp deploy/linux/prompt-relay.service.example prompt-relay.service
 systemctl --user enable --now "$PWD/prompt-relay.service"
 ```
 
@@ -20,18 +38,37 @@ systemctl --user enable --now "$PWD/prompt-relay.service"
 
 服务器通过私有 Unix 套接字与 SSH 连接器通信。会话列表和正文按需从本机读取。部署账号具有访问中转数据的权限，应使用受信任的服务器。真实主机配置、证书、认证哈希、客户端二进制及会话文件均在源码仓库之外。
 
+## 从旧目录升级
+
+早期版本把服务端文件放在根目录。更新代码后需要在 Linux 上改一次路径。`.env` 和 `private/` 不用移动。Windows 的登录任务仍指向 `desktop/bridge.mjs`，无需重新注册。新连接器也能连接尚未升级的服务器，两端可以分开更新。
+
+```sh
+npm ci --ignore-scripts && npm run assets
+units=~/.config/systemd/user
+for f in prompt-relay.service "$units"/prompt-relay*.service "$units"/prompt-relay.service.d/*.conf; do
+  grep -Eqs 'prompt-relay/server\.mjs|bash (serve-443|https)\.sh' "$f" || continue
+  sed -i.bak --follow-symlinks -E \
+    -e 's#prompt-relay/server\.mjs#prompt-relay/server/server.mjs#' \
+    -e 's#bash (serve-443|https)\.sh#bash deploy/linux/\1.sh#' "$f"
+done
+systemctl --user daemon-reload
+systemctl --user restart prompt-relay.service
+```
+
+若部署目录或启动命令改过，请先对照 `deploy/linux/` 中的模板检查。原单元文件保留为同名 `.bak`。重启会清除网页登录状态。
+
 ## Windows 登录自启动
 
 在已登录 Codex、Claude Cage 或 Antigravity 的 Windows 账号下打开 PowerShell，进入项目根目录。请先确认 SSH 主机密钥和免交互登录正常，完成上面的依赖安装和 `.env` 配置。若正在前台运行连接器，先退出前台进程。
 
 ```powershell
-.\desktop\install-startup.ps1
+.\deploy\windows\install-startup.ps1
 Get-ScheduledTask -TaskName 'Prompt Relay Desktop'
 ```
 
 安装脚本会立即启动连接器，并注册当前用户的登录触发器。电脑重启后需要先登录 Windows，连接器才能使用该账号的客户端和 SSH 凭据。异常退出后每分钟重试一次，最多五次。SSH 中断时连接器会自行重连。
 
-脚本默认保留同名任务。移动项目目录或更换 Node.js 路径后，用 `.\desktop\install-startup.ps1 -Replace` 更新定义，再按[日常使用](#日常使用)中的命令重启任务。加 `-WhatIf` 可先预览。仅取消自启动可用 `Disable-ScheduledTask -TaskName 'Prompt Relay Desktop'`。
+脚本默认保留同名任务。移动项目目录或更换 Node.js 路径后，用 `.\deploy\windows\install-startup.ps1 -Replace` 更新定义，再按[日常使用](#日常使用)中的命令重启任务。加 `-WhatIf` 可先预览。仅取消自启动可用 `Disable-ScheduledTask -TaskName 'Prompt Relay Desktop'`。
 
 ## DuckDNS 域名证书
 
@@ -42,7 +79,7 @@ Get-ScheduledTask -TaskName 'Prompt Relay Desktop'
 3. 在已配置连接器和 SSH 的 Windows 项目目录运行下面的脚本。把 DuckDNS 控制台中的令牌粘贴到本机窗口，核对目标服务器和目录，点击 **Save via SSH**。令牌可以管理账号下的所有域名，切勿发给他人。
 
 ```powershell
-.\desktop\set-duckdns-token.ps1 -Domain example.duckdns.org
+.\deploy\windows\set-duckdns-token.ps1 -Domain example.duckdns.org
 ```
 
 也可在 Linux 项目目录直接保存，输入时不会回显。令牌文件和 ACME 客户端的账号数据都在 `private/` 中，须妥善保护。
@@ -59,9 +96,9 @@ chmod 600 private/duckdns-token
 4. 在 Linux 项目目录执行以下命令。需要 Docker、Node.js、Bash、OpenSSL、curl 和 flock。测试签发和正式签发各会等待约 75 秒让 TXT 记录生效。测试证书不会用于工作台。
 
 ```bash
-bash https.sh check duckdns
-bash https.sh test duckdns
-bash https.sh issue duckdns
+bash deploy/linux/https.sh check duckdns
+bash deploy/linux/https.sh test duckdns
+bash deploy/linux/https.sh issue duckdns
 systemctl --user restart prompt-relay.service
 domain=$(node --env-file=.env -p 'process.env.RELAY_DOMAIN')
 port=$(node --env-file=.env -p 'process.env.RELAY_PORT || 18443')
@@ -75,8 +112,8 @@ curl -fsS "https://$domain:$port/api/status"
 ```bash
 units="$HOME/.config/systemd/user"
 mkdir -p "$units"
-sed -e "s|^WorkingDirectory=.*|WorkingDirectory=$PWD|" -e 's/renew$/renew duckdns/' -e 's/IP certificate/DuckDNS certificate/' prompt-relay-cert.service.example > "$units/prompt-relay-duckdns.service"
-sed -e 's/prompt-relay-cert.service/prompt-relay-duckdns.service/' -e 's/IP certificate/DuckDNS certificate/' prompt-relay-cert.timer.example > "$units/prompt-relay-duckdns.timer"
+sed -e "s|^WorkingDirectory=.*|WorkingDirectory=$PWD|" -e 's/renew$/renew duckdns/' -e 's/IP certificate/DuckDNS certificate/' deploy/linux/prompt-relay-cert.service.example > "$units/prompt-relay-duckdns.service"
+sed -e 's/prompt-relay-cert.service/prompt-relay-duckdns.service/' -e 's/IP certificate/DuckDNS certificate/' deploy/linux/prompt-relay-cert.timer.example > "$units/prompt-relay-duckdns.timer"
 systemctl --user daemon-reload
 systemctl --user enable --now prompt-relay-duckdns.timer
 systemctl --user start prompt-relay-duckdns.service
@@ -100,7 +137,7 @@ RELAY_HTTP_PORT=0
 ```bash
 docker pull node:22-bookworm-slim
 mkdir -p ~/.config/systemd/user/prompt-relay.service.d
-cp https-only.conf.example ~/.config/systemd/user/prompt-relay.service.d/https.conf
+cp deploy/linux/https-only.conf.example ~/.config/systemd/user/prompt-relay.service.d/https.conf
 systemctl --user daemon-reload
 systemctl --user restart prompt-relay.service
 systemctl --user is-enabled prompt-relay.service
@@ -128,9 +165,9 @@ docker port prompt-relay-https
 在服务器的项目根目录依次执行。第一步只检查本机环境。第二步用测试签发机构验证公网连通性，测试证书不会启用。测试通过后再申请正式证书。
 
 ```bash
-bash https.sh check
-bash https.sh test
-bash https.sh issue
+bash deploy/linux/https.sh check
+bash deploy/linux/https.sh test
+bash deploy/linux/https.sh issue
 ```
 
 脚本校验固定版本的 acme.sh，并在临时 Docker 容器里运行。默认使用 `python:3.12-bookworm` 提供 Bash、curl 和 OpenSSL。已有兼容的可信镜像时，可以把镜像名或 ID 写入 `private/acme-image`。证书、私钥和 ACME 账号都保存在当前部署的 `private/` 下。请勿将这些文件上传到仓库或复制给其他用户。
@@ -150,8 +187,8 @@ Let’s Encrypt 的 [shortlived 证书](https://letsencrypt.org/docs/profiles/) 
 
 ```bash
 mkdir -p ~/.config/systemd/user
-sed "s|^WorkingDirectory=.*|WorkingDirectory=$PWD|" prompt-relay-cert.service.example > ~/.config/systemd/user/prompt-relay-cert.service
-cp prompt-relay-cert.timer.example ~/.config/systemd/user/prompt-relay-cert.timer
+sed "s|^WorkingDirectory=.*|WorkingDirectory=$PWD|" deploy/linux/prompt-relay-cert.service.example > ~/.config/systemd/user/prompt-relay-cert.service
+cp deploy/linux/prompt-relay-cert.timer.example ~/.config/systemd/user/prompt-relay-cert.timer
 systemctl --user daemon-reload
 systemctl --user enable --now prompt-relay-cert.timer
 systemctl --user list-timers prompt-relay-cert.timer
@@ -168,7 +205,7 @@ journalctl --user -u prompt-relay-cert.service -n 30 --no-pager
 
 - 新安装时，在服务器项目目录用 `cat private/setup-code.txt` 查看一次性初始化码，填入建号页面。建号成功后文件会被删除。
 - 从旧版升级时，用原访问密码验证身份，再设置新账号。无需重新运行密码脚本。
-- 忘记密码时，在服务器项目目录执行 `bash set-password.sh` 设置临时密码，再重启用户服务。用临时密码进入建号流程。
+- 忘记密码时，在服务器项目目录执行 `bash deploy/linux/set-password.sh` 设置临时密码，再重启用户服务。用临时密码进入建号流程。
 
 建议在 Windows 本机入口或可信 HTTPS 页面建号。请勿分享初始化码或提交 `private/`。服务器在 `private/auth.json` 保存用户名、随机盐和密码摘要。
 
@@ -233,6 +270,27 @@ journalctl --user -u prompt-relay-cert.service -n 30 --no-pager
 3. 如果 Claude 提示工具未连接，在工作站运行 `cage claude mcp list`，检查 `computer` 的连接状态，并确认 Cage 启用了主机工具。
 
 Windows 连接器在 `%LOCALAPPDATA%\PromptRelay\access-preferences.json` 中只记录两个客户端是否需要提醒。各设备共用这份偏好，每个登录都需要独立验证。工作台服务器负责复验密码，签名密钥只保存在内存中。浏览器在 localStorage 中保留随机恢复凭证，连接器会校验当前登录、客户端和有效期。凭证不能独立用于登录。退出登录会清除浏览器的恢复凭证。登录或授权过期、连接器重启后需要重新验证密码。请保护服务器账号和 SSH 连接。
+
+## 共用浏览器
+
+连接器可以在工作站上运行一个独立的浏览器，网页面板和三个客户端共用同一份页面。首次使用前，在 Windows 项目根目录安装依赖和内核（下载约 146 MB，按固定版本和 SHA-256 校验，自动使用 Windows 系统代理），再重启连接器。
+
+```powershell
+npm ci --ignore-scripts
+npm run browser:install
+```
+
+1. 从 HTTPS 工作台或 Windows 本机入口登录，点聊天顶部的地球图标，再次输入工作台密码。局域网 HTTP 入口不提供浏览器。
+2. 用面板顶部的开关决定由谁操作。选择“我来操作”后，AI 既不能操作也不能读取页面。选择“AI 操作”或关闭面板即交还给 AI。中途离线超过 5 分钟会自动交还。
+3. 向已开启完全访问的客户端提出要求，例如“用浏览器打开 Overleaf，上传这个 zip”。需要登录或验证码时，AI 会请你接手，面板会显示原因。
+
+AI 可用的工具包括打开网页、读取页面、截图、点击、填写、按键、上传工作站文件、管理标签页和回应对话框。只读模式没有这些工具。AI 不能填写密码框，页面内容里的密码值会被隐藏。从面板输入的文字直接送到网页，不写入聊天任务。工作台服务器会经手画面和输入，应使用受信任的服务器。
+
+- 登录状态保存在 `%LOCALAPPDATA%\PromptRelay\browser-profile`，下载的文件在同级的 `browser-downloads`。删除 `browser-profile` 可清除全部网站登录。
+- 在 Windows 的 `.env` 中设置 `RELAY_BROWSER_HOSTS=overleaf.example.com,*.example.org` 可以限制能打开的网站。它用于避免误操作，不能代替防火墙。`RELAY_BROWSER=0` 会让客户端看不到浏览器工具。
+- 同一时间只有一个面板。在另一台设备打开后，原来的面板需要重新验证。
+- 面板暂不支持从手机或电脑选择文件上传，请让 AI 上传工作站中的文件。网页复制的文字也不会进入本机剪贴板。
+- 升级内核时同时更新 `playwright-core` 和 `desktop/browser/version.json`。
 
 ## 日常使用
 

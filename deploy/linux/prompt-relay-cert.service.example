@@ -5,7 +5,7 @@ After=network-online.target
 [Service]
 Type=oneshot
 WorkingDirectory=%h/prompt-relay
-ExecStart=/usr/bin/bash https.sh renew
+ExecStart=/usr/bin/bash deploy/linux/https.sh renew
 TimeoutStartSec=6min
 UMask=0077
 NoNewPrivileges=true

@@ -6,14 +6,14 @@ import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { listenLocal } from './loopback.mjs';
 import { accessGuard } from './access.mjs';
-import { prepare, remember, restore } from './attachments.mjs';
-import { catalogModels, resolveModel } from './reasoning.mjs';
+import { prepare, remember, restore } from './files/attachments.mjs';
+import { catalogModels, resolveModel } from './clients/reasoning.mjs';
 import { catalog, selectDirectory } from './projects.mjs';
-import { browserReady, sharedBrowser } from './browser.mjs';
-import { listenMcp } from './browser-tools.mjs';
-import * as codex from './codex.mjs';
-import * as claude from './claude.mjs';
-import * as antigravity from './antigravity.mjs';
+import { browserReady, sharedBrowser } from './browser/service.mjs';
+import { listenMcp } from './browser/tools.mjs';
+import * as codex from './clients/codex.mjs';
+import * as claude from './clients/claude.mjs';
+import * as antigravity from './clients/antigravity.mjs';
 
 process.loadEnvFile(fileURLToPath(new URL('../.env',import.meta.url)));
 const remote = process.env.RELAY_SSH || process.env.RELAY_HOST;
@@ -184,7 +184,8 @@ function connect() {
   const ssh = spawn(join(process.env.SystemRoot,'System32','OpenSSH','ssh.exe'),[
     '-T','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=15',
     '-o','ServerAliveInterval=15','-o','ServerAliveCountMax=2',remote,
-    '/usr/bin/node '+remoteDir+'/connect.mjs'
+    // Servers that have not been updated yet still keep connect.mjs at the top level.
+    'f='+remoteDir+'/server/connect.mjs; [ -f $f ] || f='+remoteDir+'/connect.mjs; exec /usr/bin/node $f'
   ],{windowsHide:true,shell:false,stdio:['pipe','pipe','ignore']});
   const lines = createInterface({input:ssh.stdout,crlfDelay:Infinity});
   const stop = () => ssh.kill();

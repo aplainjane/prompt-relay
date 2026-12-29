@@ -8,8 +8,8 @@ import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { browserService, hostAllowed, kernelPath, webAddress } from '../desktop/browser.mjs';
-import { callTool, handleMcp, listenMcp, tools } from '../desktop/browser-tools.mjs';
+import { browserService, hostAllowed, kernelPath, webAddress } from '../desktop/browser/service.mjs';
+import { callTool, handleMcp, listenMcp, tools } from '../desktop/browser/tools.mjs';
 
 test('addresses are limited to the web and the optional host list',()=>{
   assert.equal(webAddress('example.com/a').href,'https://example.com/a');
@@ -23,7 +23,7 @@ test('addresses are limited to the web and the optional host list',()=>{
 });
 
 // The rest needs the pinned kernel (npm run browser:install).
-const skip = !existsSync(kernelPath()) && 'browser kernel not installed';
+const skip = process.platform !== 'win32' ? 'the kernel is pinned for Windows' : !existsSync(kernelPath()) && 'browser kernel not installed';
 const folder = mkdtempSync(join(tmpdir(),'relay-browser-'));
 const scope = randomBytes(16).toString('hex');
 let site, origin, browser;
@@ -159,7 +159,7 @@ test('the stdio entry reaches the bridge and refuses strangers',{skip},async()=>
   const file = join(folder,'mcp.json');
   const server = listenMcp(file,browser);
   await once(server,'listening');
-  const start = target => spawn(process.execPath,[new URL('../desktop/browser-mcp.mjs',import.meta.url).pathname.replace(/^\/([A-Z]:)/i,'$1'),target],{stdio:['pipe','pipe','ignore']});
+  const start = target => spawn(process.execPath,[new URL('../desktop/browser/mcp.mjs',import.meta.url).pathname.replace(/^\/([A-Z]:)/i,'$1'),target],{stdio:['pipe','pipe','ignore']});
   const child = start(file);
   const rows = createInterface({input:child.stdout})[Symbol.asyncIterator]();
   const call = async (id,method,params)=>{

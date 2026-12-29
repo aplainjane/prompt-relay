@@ -4,8 +4,8 @@ import { mkdtempSync, rmSync, writeFileSync, linkSync, mkdirSync, symlinkSync } 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createCanvas } from '@napi-rs/canvas';
-import { codexOutputs, replyFiles } from '../desktop/replies.mjs';
-import { prepare } from '../desktop/attachments.mjs';
+import { codexOutputs, replyFiles } from '../desktop/clients/replies.mjs';
+import { prepare } from '../desktop/files/attachments.mjs';
 
 const png = createCanvas(2,2).toBuffer('image/png').toString('base64');
 const data = Buffer.from('hello').toString('base64');

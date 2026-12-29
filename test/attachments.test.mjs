@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createCanvas } from '@napi-rs/canvas';
-import { prepare, restore, remember } from '../desktop/attachments.mjs';
+import { prepare, restore, remember } from '../desktop/files/attachments.mjs';
 
 const note = { name:'笔记.md', data:Buffer.from('line one\n中文').toString('base64') };
 const image = { name:'photo.png', data:createCanvas(10,10).toBuffer('image/png').toString('base64') };

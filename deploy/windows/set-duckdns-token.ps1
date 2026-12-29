@@ -4,7 +4,7 @@ param([Parameter(Mandatory)][string]$Domain)
 
 $ErrorActionPreference = 'Stop'
 if ($Domain -notmatch '^[a-z0-9-]+\.duckdns\.org$') { throw 'Invalid DuckDNS domain' }
-Set-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
+Set-Location -LiteralPath (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))
 $target = node --env-file=.env -p "process.env.RELAY_SSH || process.env.RELAY_HOST"
 $folder = node --env-file=.env -p "process.env.RELAY_DIR || 'prompt-relay'"
 if ($target -notmatch '^[a-z0-9_@.][a-z0-9_@.-]*$' -or $folder -notmatch '^[a-z0-9_./-]+$') {

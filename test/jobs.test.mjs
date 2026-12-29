@@ -6,7 +6,7 @@ import { jobStore } from '../desktop/jobs.mjs';
 import {mkdtempSync,rmSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import { queuedTurns } from '../desktop/antigravity.mjs';
+import { queuedTurns } from '../desktop/clients/antigravity.mjs';
 
 test('Antigravity drains queued text in order on the returned CLI thread without repeating images',async()=>{
   const calls=[], ctrl=new AbortController();

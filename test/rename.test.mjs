@@ -7,8 +7,8 @@ import {join} from 'node:path';
 import * as fs from 'node:fs';
 import {createRequire} from 'node:module';
 import {runInNewContext} from 'node:vm';
-import {renameSummary} from '../desktop/antigravity.mjs';
-import {inCage,isCliEntry} from '../desktop/claude.mjs';
+import {renameSummary} from '../desktop/clients/antigravity.mjs';
+import {inCage,isCliEntry} from '../desktop/clients/claude.mjs';
 
 test('Antigravity renames the idle conversation and search index in one transaction',t=>{
   const db=new DatabaseSync(':memory:');

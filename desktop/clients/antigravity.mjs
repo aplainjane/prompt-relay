@@ -1,5 +1,5 @@
-import {browserReady} from './browser.mjs';
-import {serverName, stdioServer} from './browser-tools.mjs';
+import {browserReady} from '../browser/service.mjs';
+import {serverName, stdioServer} from '../browser/tools.mjs';
 import {agyQuota} from './quota.mjs';
 import {agyUsage,windowUsage} from './context.mjs';
 import {slash,agySkills} from './commands.mjs';
@@ -15,7 +15,7 @@ import {isAbsolute, join, relative} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {fileURLToPath} from 'node:url';
 
-const bundledBinary = fileURLToPath(new URL('./agy.exe',import.meta.url));
+const bundledBinary = fileURLToPath(new URL('../agy.exe',import.meta.url));
 const folders = new Map([['desktop','antigravity'],['cli','antigravity-cli']]);
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 const permissions = {allow:[],deny:['command(*)','unsandboxed(*)','read_file(*)','write_file(*)','read_url(*)','execute_url(*)','mcp(*)']};

@@ -2,11 +2,11 @@
 # Run from the checkout as the same Linux account that owns prompt-relay.service.
 set -euo pipefail
 umask 077
-cd -- "$(dirname -- "$0")"
+cd -- "$(dirname -- "$0")/../.."
 mode=${1:-}
 case "$mode" in
   check|test|issue|renew) ;;
-  *) echo 'Usage: bash https.sh check | test | issue | renew' >&2; exit 2 ;;
+  *) echo 'Usage: bash deploy/linux/https.sh check | test | issue | renew' >&2; exit 2 ;;
 esac
 ip=$(node --env-file=.env -p 'process.env.RELAY_HOST')
 node -e "if (!require('node:net').isIPv4(process.argv[1])) process.exit(1)" "$ip"

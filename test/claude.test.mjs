@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { win32 } from 'node:path';
-import { claudeTools, isCliEntry, resolveTurn, sharedDirectory } from '../desktop/claude.mjs';
+import { claudeTools, isCliEntry, resolveTurn, sharedDirectory } from '../desktop/clients/claude.mjs';
 
 const cwd = '/d/work/alpha';
 const host = 'D:\\work\\alpha';

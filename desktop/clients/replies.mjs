@@ -2,8 +2,8 @@ import { openSync, closeSync, fstatSync, readSync, realpathSync, lstatSync } fro
 import { homedir } from 'node:os';
 import { basename, win32 } from 'node:path';
 import MarkdownIt from 'markdown-it';
-import { imageType } from './attachments.mjs';
-import { localDirectory } from './projects.mjs';
+import { imageType } from '../files/attachments.mjs';
+import { localDirectory } from '../projects.mjs';
 
 const md = new MarkdownIt();
 const limit = 6 * 1024 * 1024;

@@ -4,7 +4,7 @@ import { createServer } from 'node:net';
 import { basename, isAbsolute, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { dataFolder, sharedBrowser, viewport } from './browser.mjs';
+import { dataFolder, sharedBrowser, viewport } from './service.mjs';
 
 export const serverName = 'relay_browser';
 const snapshotLimit = 40000;
@@ -195,7 +195,7 @@ export async function handleMcp(message, browser = sharedBrowser(), signal) {
 
 const digest = value => createHash('sha256').update(String(value)).digest();
 export function connectionFile() { return join(dataFolder(),'browser-mcp.json'); }
-// Codex and Antigravity start browser-mcp.mjs, which reaches the running bridge through this pipe.
+// Codex and Antigravity start mcp.mjs, which reaches the running bridge through this pipe.
 export function listenMcp(file = connectionFile(), browser) {
   const token = randomBytes(32).toString('hex');
   const name = 'prompt-relay-browser-' + randomBytes(12).toString('hex');
@@ -228,5 +228,5 @@ export function listenMcp(file = connectionFile(), browser) {
 }
 
 export function stdioServer() {
-  return {command:process.execPath,args:[fileURLToPath(new URL('./browser-mcp.mjs',import.meta.url))]};
+  return {command:process.execPath,args:[fileURLToPath(new URL('./mcp.mjs',import.meta.url))]};
 }

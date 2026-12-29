@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { antigravityModels, catalogModels, resolveModel } from '../desktop/reasoning.mjs';
+import { antigravityModels, catalogModels, resolveModel } from '../desktop/clients/reasoning.mjs';
 
 test('capabilities stay scoped to each model and defaults leave effort unspecified', () => {
   const choices = catalogModels([

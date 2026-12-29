@@ -1,14 +1,14 @@
 <p align="center">
-  <img src="public/relay.svg" width="84" alt="Prompt Relay">
+  <img src="../../public/relay.svg" width="84" alt="Prompt Relay">
 </p>
 <h1 align="center">Prompt Relay</h1>
 <p align="center">
-  <a href="README.md">简体中文</a> · <a href="README.zh-TW.md">繁體中文</a> · <a href="README.en.md">English</a> · <strong>日本語</strong> · <a href="README.ko.md">한국어</a>
+  <a href="../../README.md">简体中文</a> · <a href="README.zh-TW.md">繁體中文</a> · <a href="README.en.md">English</a> · <strong>日本語</strong> · <a href="README.ko.md">한국어</a>
 </p>
 <p align="center"><strong>スマートフォンや Mac から Windows 上の AI コーディングエージェントを遠隔操作</strong></p>
 <p align="center">ブラウザーで会話を再開し、進捗を確認しながら追加の指示を送れます。</p>
 <p align="center">
-  <a href="#スマートフォンで使う">使用例</a> · <a href="#対応クライアント">対応クライアント</a> · <a href="#使い始める">導入手順</a> · <a href="docs/deployment.md">構築ガイド（中国語）</a>
+  <a href="#スマートフォンで使う">使用例</a> · <a href="#対応クライアント">対応クライアント</a> · <a href="#使い始める">導入手順</a> · <a href="../deployment.md">構築ガイド（中国語）</a>
 </p>
 
 Codex にテストを任せて席を離れたあと、変更してほしくないファイルがあることに気づいた。そんなときはスマートフォンで **Prompt Relay** を開き、プロジェクトの進捗を確認して「元の設定ファイルは残して」と書き足せます。画面をロックしても、作業は Windows マシン上で続きます。
@@ -18,9 +18,10 @@ Prompt Relay は **Codex、Claude Cage、Antigravity** をひとつの画面か�
 - **いつもの開発環境をそのまま利用**　プロジェクト、ツール、ログイン済みのクライアントは作業用 PC に残ります。ほかの端末に開発ツールを入れたり、ソースコードを同期したりする必要はありません。
 - **端末を替えて作業を再開**　プロジェクトフォルダーから会話を探し、スクリーンショットを送ったり、生成されたファイルをダウンロードしたりできます。許可すれば Codex、Claude Cage、Antigravity は PC 上でコマンドの実行やコードの編集も行えます。
 - **複数のタスクを並行して管理**　あるエージェントに実装を任せ、別のエージェントにレビューを依頼できます。個別に指示を追加したり停止したりできます。
+- **AI と同じブラウザを共有。** ブラウザは作業用 PC 上で動きます。ログインや確認は自分で行い、フォーム入力、アップロード、ページの確認は AI に任せられます。[使い方](../deployment.md#共用浏览器)
 - **接続先を自分で管理**　PC から自分のサーバーに接続するため、Windows の受信ポートを開ける必要はありません。LAN 内で運用でき、外出先からは VPN 経由で接続できます。
 
-![プロジェクト別の会話一覧、添付ファイル、モデル選択を表示した画面](docs/images/workbench.png)
+![プロジェクト別の会話一覧、添付ファイル、モデル選択を表示した画面](../images/workbench.png)
 
 ## スマートフォンで使う
 
@@ -67,10 +68,10 @@ Prompt Relay は **Codex、Claude Cage、Antigravity** をひとつの画面か�
 
 必要なクライアントをインストールした Windows PC と、信頼できる Linux サーバーを用意します。サーバーが LAN 内にある場合は、外出先から VPN で接続します。
 
-1. [構築ガイド](docs/deployment.md#新部署)に沿って Web サービスを起動し、[Windows ログイン時の自動起動](docs/deployment.md#windows-登录自启动)を設定します。証明書については [DuckDNS と HTTPS](docs/deployment.md#duckdns-域名证书) または [IP アドレス用証明書](docs/deployment.md#申请公网-ip-证书)をご覧ください。
+1. [構築ガイド](../deployment.md#新部署)に沿って Web サービスを起動し、[Windows ログイン時の自動起動](../deployment.md#windows-登录自启动)を設定します。証明書については [DuckDNS と HTTPS](../deployment.md#duckdns-域名证书) または [IP アドレス用証明書](../deployment.md#申请公网-ip-证书)をご覧ください。
 2. PC で[ローカルの設定画面](http://127.0.0.1:18444/)を開き、初期設定用のワンタイムコードでアカウントを作成します。旧版からの移行には既存のアクセスパスワードを使います。
-3. スマートフォンや Mac で[サーバーの URL](docs/deployment.md#访问)を開き、同じアカウントでログインします。「已连接」と表示されたら接続完了です。
+3. スマートフォンや Mac で[サーバーの URL](../deployment.md#访问)を開き、同じアカウントでログインします。「已连接」と表示されたら接続完了です。
 
-信頼できる HTTPS を推奨します。HTTP の利用は信頼できる LAN 内に限ってください。Codex、Claude Cage、Antigravity は既定で読み取り専用です。[フルアクセス](docs/deployment.md#完全访问)を有効にするにはパスワードを再入力します。権限はクライアントの全会話に適用されます。再ログイン後は、以前フルアクセスを有効にしたクライアントを初めて開く際に再認証を求められます。
+信頼できる HTTPS を推奨します。HTTP の利用は信頼できる LAN 内に限ってください。Codex、Claude Cage、Antigravity は既定で読み取り専用です。[フルアクセス](../deployment.md#完全访问)を有効にするにはパスワードを再入力します。権限はクライアントの全会話に適用されます。再ログイン後は、以前フルアクセスを有効にしたクライアントを初めて開く際に再認証を求められます。
 
-[アカウント管理](docs/deployment.md#创建账号与重置密码) · [添付ファイルの保存先](docs/deployment.md#模型和附件) · [会話の引き継ぎ](docs/deployment.md#项目与续聊) · [運用と保守](docs/deployment.md#日常使用)
+[アカウント管理](../deployment.md#创建账号与重置密码) · [添付ファイルの保存先](../deployment.md#模型和附件) · [会話の引き継ぎ](../deployment.md#项目与续聊) · [運用と保守](../deployment.md#日常使用)

@@ -12,8 +12,6 @@ private/
 *.log
 *.jsonl
 node_modules/
-public/lucide.min.js
-public/nacl.min.js
-public/markdown-it.min.js
+/public/vendor/
 prompt-relay.service
 /browser/

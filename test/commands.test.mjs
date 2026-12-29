@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,mkdirSync,writeFileSync,rmSync,realpathSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {slash,codexCommands,claudeCommands,agySkills} from '../desktop/commands.mjs';
-import {agyTools,permissionOutcome} from '../desktop/antigravity.mjs';
+import {slash,codexCommands,claudeCommands,agySkills} from '../desktop/clients/commands.mjs';
+import {agyTools,permissionOutcome} from '../desktop/clients/antigravity.mjs';
 
 test('slash commands preserve arguments and ignore paths and inline text',()=>{
   assert.deepEqual(slash('/plan 中文\nsecond'),{name:'plan',args:'中文\nsecond'});

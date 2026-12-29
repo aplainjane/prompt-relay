@@ -1,7 +1,7 @@
 // stdio MCP entry for local clients. All work happens in the running bridge.
 import { readFileSync } from 'node:fs';
 import { connect } from 'node:net';
-import { connectionFile } from './browser-tools.mjs';
+import { connectionFile } from './tools.mjs';
 
 let target;
 try { target = JSON.parse(readFileSync(process.argv[2] || connectionFile(),'utf8')); }

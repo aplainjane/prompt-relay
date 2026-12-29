@@ -1,4 +1,4 @@
-import nacl from './public/nacl.min.js';
+import nacl from '../public/vendor/nacl.min.js';
 import { randomBytes } from 'node:crypto';
 
 const keyPair = nacl.box.keyPair();

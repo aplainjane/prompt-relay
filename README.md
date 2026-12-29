@@ -3,7 +3,7 @@
 </p>
 <h1 align="center">Prompt Relay</h1>
 <p align="center">
-  <strong>简体中文</strong> · <a href="README.zh-TW.md">繁體中文</a> · <a href="README.en.md">English</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a>
+  <strong>简体中文</strong> · <a href="docs/readme/README.zh-TW.md">繁體中文</a> · <a href="docs/readme/README.en.md">English</a> · <a href="docs/readme/README.ja.md">日本語</a> · <a href="docs/readme/README.ko.md">한국어</a>
 </p>
 <p align="center"><strong>用手机或 Mac 远程指挥 Windows 工作站上的 AI 编程助手</strong></p>
 <p align="center">一个浏览器就能接续本机会话、查看执行进度、随时补充指令。</p>
@@ -21,6 +21,7 @@ Prompt Relay 是一个自托管的远程 AI 工作台，把 **Codex、Claude Cag
 - **远程用原来的开发环境**　项目、工具和客户端登录状态留在工作站。手机、平板和 Mac 用浏览器就能操作，无需在每台设备上安装开发工具或同步代码。
 - **换设备也能接着做**　按项目目录展开历史会话，查看回复、发送截图、下载生成的文件。授权后，Codex、Claude Cage 和 Antigravity 还能在工作站执行命令和修改代码。
 - **同时跟进多个任务**　让一个助手改代码，另一个复核方案。随时切换会话、补发要求或停止单个任务，短暂断网后可以重新查看进度。
+- **和 AI 共用一个浏览器**　浏览器运行在工作站上。需要登录或确认时由你操作，填表、上传和检查网页可以交给 AI，随时切换。[使用方法](docs/deployment.md#共用浏览器)
 - **自己掌握访问入口**　工作站主动连到你管理的服务器，无需给 Windows 开放入站端口。可部署在内网，也可通过自己的 VPN 远程访问。
 
 ![工作台示例，左侧按项目整理会话，右侧展示图片、文档和模型选择](docs/images/workbench.png)
@@ -84,4 +85,4 @@ Prompt Relay 是一个自托管的远程 AI 工作台，把 **Codex、Claude Cag
 
 这是面向个人的自托管工具。建议使用可信 HTTPS 连接，HTTP 入口仅适合可信局域网。Codex、Claude Cage 和 Antigravity 默认只读。点击[完全访问](docs/deployment.md#完全访问)并再次输入登录密码后，就能让它们在工作站上执行命令和修改文件。工作台分别记住各客户端的选择，同一客户端的所有会话共用授权。重新登录后，首次进入曾开启完全访问的客户端会提示验证密码。
 
-[部署与账号管理](docs/deployment.md) · [附件保存位置](docs/deployment.md#模型和附件) · [会话接续说明](docs/deployment.md#项目与续聊)
+[部署与账号管理](docs/deployment.md) · [目录结构](docs/deployment.md#目录结构) · [附件保存位置](docs/deployment.md#模型和附件) · [会话接续说明](docs/deployment.md#项目与续聊)

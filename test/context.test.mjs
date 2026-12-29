@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync,writeFileSync,appendFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {agyUsage,claudeUsage,codexHistoryUsage,codexUsage,windowUsage} from '../desktop/context.mjs';
+import {agyUsage,claudeUsage,codexHistoryUsage,codexUsage,windowUsage} from '../desktop/clients/context.mjs';
 
 test('Codex uses the latest context, even when cumulative usage is much larger',async t=>{
   assert.deepEqual(codexUsage({last:{totalTokens:81},total:{totalTokens:900},modelContextWindow:100}),{used:81,limit:100});

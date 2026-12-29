@@ -4,8 +4,8 @@ param([switch]$Replace)
 
 $ErrorActionPreference = 'Stop'
 $taskName = 'Prompt Relay Desktop'
-$root = Split-Path -Parent $PSScriptRoot
-$bridge = Join-Path $PSScriptRoot 'bridge.mjs'
+$root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+$bridge = Join-Path $root 'desktop\bridge.mjs'
 $node = (Get-Command node.exe -CommandType Application | Select-Object -First 1).Source
 $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 $hostExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'

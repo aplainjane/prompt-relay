@@ -12,8 +12,8 @@ const leaseAge = 5*60000;
 const keyName = /^(?:(?:Control|Shift|Alt|Meta)\+){0,4}(?:[^\s\x00-\x1f]|[A-Z][A-Za-z0-9]{1,20})$/u;
 
 export function kernelPath() {
-  const root = fileURLToPath(new URL('../',import.meta.url));
-  const pin = JSON.parse(readFileSync(join(root,'desktop','browser-version.json'),'utf8'));
+  const root = fileURLToPath(new URL('../../',import.meta.url));
+  const pin = JSON.parse(readFileSync(join(root,'desktop','browser','version.json'),'utf8'));
   return join(root,'browser',pin.version,...pin.executable.split('/'));
 }
 export function dataFolder() {

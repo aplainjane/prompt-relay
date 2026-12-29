@@ -1,14 +1,14 @@
 <p align="center">
-  <img src="public/relay.svg" width="84" alt="Prompt Relay">
+  <img src="../../public/relay.svg" width="84" alt="Prompt Relay">
 </p>
 <h1 align="center">Prompt Relay</h1>
 <p align="center">
-  <a href="README.md">简体中文</a> · <a href="README.zh-TW.md">繁體中文</a> · <strong>English</strong> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a>
+  <a href="../../README.md">简体中文</a> · <a href="README.zh-TW.md">繁體中文</a> · <strong>English</strong> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a>
 </p>
 <p align="center"><strong>Run your Windows coding agents remotely from a phone or Mac</strong></p>
 <p align="center">Pick up a local conversation, watch tools run, and send follow-up instructions from your browser.</p>
 <p align="center">
-  <a href="#a-mobile-workflow">Example</a> · <a href="#supported-clients">Clients</a> · <a href="#getting-started">Getting started</a> · <a href="docs/deployment.md">Deployment guide (Chinese)</a>
+  <a href="#a-mobile-workflow">Example</a> · <a href="#supported-clients">Clients</a> · <a href="#getting-started">Getting started</a> · <a href="../deployment.md">Deployment guide (Chinese)</a>
 </p>
 
 You leave your desk while Codex is running tests. On your phone, open **Prompt Relay**, find the project, and see which tests have finished. Remember a file that needs to stay untouched? Send “Keep the original config file” while Codex is working. You can lock your phone and check the results later.
@@ -18,9 +18,10 @@ Prompt Relay is a self-hosted web workspace for **Codex, Claude Cage, and Antigr
 - **Use your existing setup.** Your projects, tools, and signed-in clients stay on the workstation. You only need a browser on your other devices.
 - **Work across devices.** Browse conversations by project folder, send screenshots, and download generated files. With Full Access, Codex, Claude Cage and Antigravity can run commands and edit files on the workstation.
 - **Follow several tasks at once.** Ask one agent to implement a change and another to review it. Switch conversations, add instructions, or stop one task independently.
+- **Share one browser with the assistants.** It runs on the workstation. Sign in or confirm yourself, then let an assistant fill in forms, upload files or check pages. Switch at any time. [How it works](../deployment.md#共用浏览器)
 - **Control network access.** The workstation connects out to your server. Windows needs no inbound port. Keep the server on your LAN or reach it through your VPN.
 
-![Project folders, conversation history, attachments, and model selection in Prompt Relay](docs/images/workbench.png)
+![Project folders, conversation history, attachments, and model selection in Prompt Relay](../images/workbench.png)
 
 ## A mobile workflow
 
@@ -67,10 +68,10 @@ Type a follow-up during generation. **Codex** steers the active turn. **Claude C
 
 You need a Windows workstation with your chosen clients and a trusted Linux server reachable from your browser. For a LAN-only deployment, connect to your VPN when away.
 
-1. Follow the [deployment guide](docs/deployment.md#新部署) and configure [Windows startup](docs/deployment.md#windows-登录自启动). See [DuckDNS HTTPS](docs/deployment.md#duckdns-域名证书) for private networks or [IP certificates](docs/deployment.md#申请公网-ip-证书) if public validation is available.
+1. Follow the [deployment guide](../deployment.md#新部署) and configure [Windows startup](../deployment.md#windows-登录自启动). See [DuckDNS HTTPS](../deployment.md#duckdns-域名证书) for private networks or [IP certificates](../deployment.md#申请公网-ip-证书) if public validation is available.
 2. Open the [local entry point](http://127.0.0.1:18444/) on the workstation. Use the one-time setup code to create your account. For an upgrade, use your previous access password.
-3. Open the [server address](docs/deployment.md#访问) on your phone or Mac and sign in with the same account. **已连接** means the workstation is connected.
+3. Open the [server address](../deployment.md#访问) on your phone or Mac and sign in with the same account. **已连接** means the workstation is connected.
 
-Use trusted HTTPS. Reserve HTTP for a trusted LAN. Codex, Claude Cage and Antigravity start in read-only mode. Enter your workspace password again to enable [Full Access](docs/deployment.md#完全访问) for all conversations in that client. After a new login, each client that previously used Full Access prompts for verification before restoring it.
+Use trusted HTTPS. Reserve HTTP for a trusted LAN. Codex, Claude Cage and Antigravity start in read-only mode. Enter your workspace password again to enable [Full Access](../deployment.md#完全访问) for all conversations in that client. After a new login, each client that previously used Full Access prompts for verification before restoring it.
 
-[Account management](docs/deployment.md#创建账号与重置密码) · [Attachment storage](docs/deployment.md#模型和附件) · [Conversation continuity](docs/deployment.md#项目与续聊) · [Maintenance](docs/deployment.md#日常使用)
+[Account management](../deployment.md#创建账号与重置密码) · [Attachment storage](../deployment.md#模型和附件) · [Conversation continuity](../deployment.md#项目与续聊) · [Maintenance](../deployment.md#日常使用)

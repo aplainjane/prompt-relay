@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -eu
 umask 077
-cd -- "$(dirname -- "$0")"
+cd -- "$(dirname -- "$0")/../.."
 printf 'This resets the Relay account. After restart, create the account in your browser using this temporary password.\n'
 read -r -s -p 'Temporary Relay password: ' first
 printf '\n'

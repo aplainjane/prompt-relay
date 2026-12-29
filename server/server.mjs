@@ -9,7 +9,7 @@ import { challenge, openRequest } from './lan.mjs';
 import { readFileSync, unlinkSync, existsSync, lstatSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-process.chdir(fileURLToPath(new URL('.', import.meta.url)));
+process.chdir(fileURLToPath(new URL('../', import.meta.url)));
 process.umask(0o077);
 if (existsSync('.env')) process.loadEnvFile('.env');
 const host = process.env.RELAY_HOST;
@@ -42,14 +42,14 @@ const assets = new Map([
   ['/', ['index.html', 'text/html']],
   ['/style.css', ['style.css', 'text/css']],
   ['/app.js', ['app.js', 'text/javascript']],
-  ['/markdown-it.min.js', ['markdown-it.min.js', 'text/javascript']],
+  ['/markdown-it.min.js', ['vendor/markdown-it.min.js', 'text/javascript']],
   ['/files.js', ['files.js', 'text/javascript']],
   ['/relay.svg', ['relay.svg', 'image/svg+xml']],
   ['/access.js', ['access.js', 'text/javascript']],
   ['/browser.js', ['browser.js', 'text/javascript']],
   ['/lan.js', ['lan.js', 'text/javascript']],
-  ['/nacl.min.js', ['nacl.min.js', 'text/javascript']],
-  ['/lucide.min.js', ['lucide.min.js', 'text/javascript']]
+  ['/nacl.min.js', ['vendor/nacl.min.js', 'text/javascript']],
+  ['/lucide.min.js', ['vendor/lucide.min.js', 'text/javascript']]
 ]);
 
 function lineFor(res,value) {

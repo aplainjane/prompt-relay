@@ -1,5 +1,5 @@
-import { browserReady } from './browser.mjs';
-import { handleMcp, serverName } from './browser-tools.mjs';
+import { browserReady } from '../browser/service.mjs';
+import { handleMcp, serverName } from '../browser/tools.mjs';
 import { cageQuota } from './quota.mjs';
 import { claudeUsage } from './context.mjs';
 import { claudeCommands, slash } from './commands.mjs';
