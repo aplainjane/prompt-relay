@@ -46,9 +46,9 @@ systemctl --user enable --now "$PWD/prompt-relay.service"
 npm ci --ignore-scripts && npm run assets
 units=~/.config/systemd/user
 for f in prompt-relay.service "$units"/prompt-relay*.service "$units"/prompt-relay.service.d/*.conf; do
-  grep -Eqs 'prompt-relay/server\.mjs|bash (serve-443|https)\.sh' "$f" || continue
+  grep -Eqs '^ExecStart=.*(node .*/server\.mjs|bash (serve-443|https)\.sh)' "$f" || continue
   sed -i.bak --follow-symlinks -E \
-    -e 's#prompt-relay/server\.mjs#prompt-relay/server/server.mjs#' \
+    -e '/server\/server\.mjs/! s#/server\.mjs#/server/server.mjs#' \
     -e 's#bash (serve-443|https)\.sh#bash deploy/linux/\1.sh#' "$f"
 done
 systemctl --user daemon-reload
