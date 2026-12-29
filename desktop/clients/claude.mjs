@@ -1,5 +1,5 @@
 import { browserReady } from '../browser/service.mjs';
-import { handleMcp, serverName } from '../browser/tools.mjs';
+import { mcpSession, serverName } from '../browser/tools.mjs';
 import { cageQuota } from './quota.mjs';
 import { claudeUsage } from './context.mjs';
 import { claudeCommands, slash } from './commands.mjs';
@@ -533,12 +533,17 @@ export function claudeTools(access,command=false) {
     '--permission-prompts','none','--no-chrome'];
 }
 
+// A follow-up interrupts the current step, so Claude must not read that as a refusal or drop the task.
+const followUps='The user can send follow-up messages while you work. The step in progress is then interrupted so that you read the message at once. '+
+  'An interrupted or rejected tool call directly before a follow-up is not a refusal. Handle the follow-up first. Unless it cancels or replaces the task, '+
+  'then continue the original task, checking what the interrupted step completed before repeating it.';
+
 export async function send(id, text, onDelta, signal, model = 'default', cwd, fork, access, images = [], effort, events) {
   if (typeof text !== 'string' || !text.trim()) throw new Error('请输入消息');
   const { expected, host, options } = resolveTurn(await inventory(signal), id, cwd);
   const {name}=slash(text);
   const command=name && (await initialize(host,signal)).commands.find(row=>row.name===name);
-  if (command?.full && access!=='full') throw new Error('使用 Claude 自定义指令前请先验证完全访问。');
+  if (command?.full && access!=='full') throw new Error('使用 Claude 自定义指令前请先开启完全访问。');
   if (command && images.length) throw new Error('Claude 快捷指令请与图片分开发送。');
   const args = [
     'claude', '--print', ...claudeTools(access,!!command),
@@ -547,7 +552,7 @@ export async function send(id, text, onDelta, signal, model = 'default', cwd, fo
   ];
   if (model !== 'default') args.push('--model', model);
   if (effort) args.push('--effort', effort);
-  args.push('--input-format','stream-json','--replay-user-messages');
+  args.push('--append-system-prompt',followUps,'--input-format','stream-json','--replay-user-messages');
   // Claude runs inside the Cage VM. Its browser calls travel over this process, not over a network port.
   const browsing=access==='full' && browserReady();
   if (browsing) args.push('--mcp-config',JSON.stringify({mcpServers:{[serverName]:{type:'sdk',name:serverName}}}));
@@ -565,26 +570,39 @@ export async function send(id, text, onDelta, signal, model = 'default', cwd, fo
   child.stdin.on('error', () => child.kill());
   // Claude Code may fold more input into this turn or run it after the first result.
   // Keep stdin open until it has replayed all submitted user messages.
-  const pending=new Set();
+  const pending=new Map();
+  let interrupting=false;
   function submit(value, pictures=[]) {
     if (signal?.aborted || !child.stdin.writable) throw new Error('Claude Code 会话已关闭。');
     const uuid=randomUUID();
     const content=pictures.map(i=>({type:'image',source:{type:'base64',media_type:i.type,data:i.data}}));
     content.push({type:'text',text:value});
-    pending.add(uuid);
-    return new Promise((resolve,reject)=>{
-      child.stdin.write(JSON.stringify({type:'user',uuid,message:{role:'user',content:command ? value : content}})+'\n',error=>{
-        if (error) reject(new Error('Claude Code 未收到消息。'));
-        else resolve();
-      });
+    // Claude Code replays a message when it starts reading it. Only then is it delivered.
+    const read=Promise.withResolvers();
+    read.promise.catch(()=>{});
+    pending.set(uuid,read);
+    child.stdin.write(JSON.stringify({type:'user',uuid,message:{role:'user',content:command ? value : content}})+'\n',error=>{
+      if (error) read.reject(new Error('Claude Code 未收到消息。'));
     });
+    return read.promise;
+  }
+  function followUp(value) {
+    if (signal?.aborted || !child.stdin.writable) throw new Error('Claude Code 会话已关闭。');
+    // Without the interrupt, a message waits until the running tool returns.
+    interrupting=true;
+    child.stdin.write(JSON.stringify({type:'control_request',request_id:'relay-interrupt-'+randomUUID(),request:{subtype:'interrupt'}})+'\n');
+    events?.stage('正在转达补充指令');
+    const timer=AbortSignal.timeout(30000);
+    return Promise.race([submit(value),new Promise((_,reject)=>timer.addEventListener('abort',
+      ()=>reject(new Error('Claude Code 还没有读到补充指令，请稍后查看会话。')),{once:true}))]);
   }
   const ended=new AbortController();
   child.once('close',()=>ended.abort());
+  const serve=mcpSession(undefined,ended.signal);
   async function serveBrowser({request_id,request}) {
     if (!browsing || request?.subtype!=='mcp_message' || request.server_name!==serverName) return;
     // Notifications also need an acknowledgement on this transport.
-    const answer=await handleMcp(request.message,undefined,ended.signal) ?? {jsonrpc:'2.0',result:{},id:0};
+    const answer=await serve(request.message) ?? {jsonrpc:'2.0',result:{},id:0};
     if (child.stdin.writable) child.stdin.write(JSON.stringify({type:'control_response',
       response:{subtype:'success',request_id,response:{mcp_response:answer}}})+'\n');
   }
@@ -593,17 +611,22 @@ export async function send(id, text, onDelta, signal, model = 'default', cwd, fo
   let streamed = '';
   let result;
   let lastMessage;
+  let segment='';
   const answers=[];
   try {
-    await submit(text,images);
-    if (!command) events?.steer?.(value=>submit(value));
+    submit(text,images);
+    if (!command) events?.steer?.(followUp);
     for await (const line of lines) {
       if (!line.startsWith('{')) continue;
       let event;
       try { event = JSON.parse(line); } catch { continue; }
       if (event.type==='control_request') { serveBrowser(event); continue; }
       if (event.parent_tool_use_id || event.session_id !== expected) continue;
-      if (event.type==='user' && event.isReplay) pending.delete(event.uuid);
+      if (event.type==='user' && event.isReplay && pending.has(event.uuid)) {
+        pending.get(event.uuid).resolve();
+        pending.delete(event.uuid);
+        if (!pending.size) interrupting=false;
+      }
       if (event.type === 'system' && event.subtype === 'init') {
         if (access==='full') {
           const connected=event.mcp_servers?.some(s=>s.name==='computer' && s.status==='connected');
@@ -616,7 +639,10 @@ export async function send(id, text, onDelta, signal, model = 'default', cwd, fo
           events?.context?.(claudeUsage(lastMessage.usage,modelWindows.get(lastMessage.model)));
         }
         replyFiles(event.message.content,files);
-        for (const b of event.message.content) if (b.type==='tool_use') events?.stage('调用 · '+b.name);
+        for (const b of event.message.content) if (b.type==='tool_use') {
+          segment='';
+          events?.stage('调用 · '+b.name);
+        }
       }
       if (event.type==='user' && Array.isArray(event.message?.content)) {
         for (const b of event.message.content) if (b.type==='tool_result') events?.stage(b.is_error?'工具调用失败':'工具执行完成');
@@ -628,8 +654,12 @@ export async function send(id, text, onDelta, signal, model = 'default', cwd, fo
           rememberWindow(model,event.modelUsage?.[model]?.contextWindow);
           events?.context?.(claudeUsage(usage,modelWindows.get(model)));
         }
+        // The interrupted part ends with its own error result. The follow-up comes next.
+        const interrupted=event.is_error && interrupting && pending.size>0;
         if (!event.is_error && event.result) answers.push(event.result);
-        if (!pending.size || event.is_error) {
+        else if (interrupted && segment.trim()) answers.push(segment.trim());
+        segment='';
+        if (!pending.size || (event.is_error && !interrupted)) {
           events?.steer?.(null);
           child.stdin.end();
         } else onDelta('\n\n');
@@ -637,6 +667,7 @@ export async function send(id, text, onDelta, signal, model = 'default', cwd, fo
       const delta = event.event?.delta;
       if (event.type === 'stream_event' && delta?.type === 'text_delta' && typeof delta.text === 'string') {
         streamed += delta.text;
+        segment += delta.text;
         onDelta(delta.text);
       }
     }
@@ -654,6 +685,7 @@ export async function send(id, text, onDelta, signal, model = 'default', cwd, fo
     if (!streamed) onDelta(answer);
     return { id: expected, text: answer, files };
   } finally {
+    for (const read of pending.values()) read.reject(new Error('任务已结束，补充指令没有送达。'));
     lines.close();
     if (child.exitCode === null && !child.killed) child.kill();
   }

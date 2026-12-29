@@ -32,7 +32,7 @@ export const tools = [
   tool('browser_tabs','List, open, select or close tabs.',{action:{type:'string',enum:['list','new','select','close']},id:string('Tab id')},['action']),
   tool('browser_history','Go back, forward or reload.',{action:{type:'string',enum:['back','forward','reload']}},['action']),
   tool('browser_dialog','Answer a native alert, confirm or prompt.',{accept:{type:'boolean'},text:{type:'string'}},['accept']),
-  tool('browser_ask_user','Hand the browser to the user for sign-in, passwords, CAPTCHAs or a decision, and wait up to 45 seconds. Call again while it is still waiting. Also tell the user in chat to open the browser panel.',
+  tool('browser_ask_user','Hand the browser to the user for sign-in, passwords, CAPTCHAs or a decision, and wait up to 45 seconds. Call again while it is still waiting. The panel opens beside the chat by itself. On a phone or if it was closed, the user opens it with the globe icon.',
     {message:string('What the user should do')},['message']),
 ];
 
@@ -45,6 +45,7 @@ export function hostPath(path) {
 
 export async function callTool(browser, name, args = {}, signal) {
   if (!tools.some(item=>item.name === name)) throw new Error('Unknown tool.');
+  browser.used?.(name === 'browser_ask_user');
   if (name === 'browser_ask_user') {
     if (browser.operator() !== 'human') {
       await browser.ensure();
@@ -193,6 +194,19 @@ export async function handleMcp(message, browser = sharedBrowser(), signal) {
   }
 }
 
+// Lets a client cancel a call, for example a wait for the user, when it is interrupted.
+export function mcpSession(browser, signal) {
+  const calls = new Map();
+  return async message=>{
+    if (message?.method === 'notifications/cancelled') return void calls.get(message.params?.requestId)?.abort();
+    if (message?.method !== 'tools/call') return handleMcp(message,browser,signal);
+    const control = new AbortController();
+    calls.set(message.id,control);
+    try { return await handleMcp(message,browser,signal ? AbortSignal.any([signal,control.signal]) : control.signal); }
+    finally { calls.delete(message.id); }
+  };
+}
+
 const digest = value => createHash('sha256').update(String(value)).digest();
 export function connectionFile() { return join(dataFolder(),'browser-mcp.json'); }
 // Codex and Antigravity start mcp.mjs, which reaches the running bridge through this pipe.
@@ -202,6 +216,7 @@ export function listenMcp(file = connectionFile(), browser) {
   const path = process.platform === 'win32' ? '\\\\.\\pipe\\' + name : join('/tmp',name + '.sock');
   const server = createServer(socket=>{
     const ended = new AbortController();
+    const handle = mcpSession(browser,ended.signal);
     let trusted = false;
     socket.on('error',()=>socket.destroy());
     socket.on('close',()=>ended.abort());
@@ -215,7 +230,7 @@ export function listenMcp(file = connectionFile(), browser) {
       }
       let message;
       try { message = JSON.parse(row); } catch { return; }
-      const answer = await handleMcp(message,browser,ended.signal);
+      const answer = await handle(message);
       if (answer && socket.writable) socket.write(JSON.stringify(answer) + '\n');
     }).on('error',()=>{});
   });

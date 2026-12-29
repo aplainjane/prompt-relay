@@ -1,4 +1,3 @@
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -7,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 // One browser on the workstation, used by the person at the workbench and by the assistants.
 // Only one side operates at a time. Its login state lives outside the repository.
 export const viewport = {width:1280,height:800};
-const panelAge = 12*3600000;
+const watchAge = 40000;
 const leaseAge = 5*60000;
 const keyName = /^(?:(?:Control|Shift|Alt|Meta)\+){0,4}(?:[^\s\x00-\x1f]|[A-Z][A-Za-z0-9]{1,20})$/u;
 
@@ -47,7 +46,11 @@ export function browserService({
   let cast = null, casting = Promise.resolve();
   let control = 'ai', request = '', lease = 0;
   let version = 0, image = null, imageVersion = 0;
-  let viewer = null, viewed = 0;
+  // The signed-in pages watching the panel, by login and page.
+  const viewers = new Map();
+  let viewed = 0;
+  // A new number tells the workbench to open its panel. A pause of a minute starts a new use.
+  let use = 0, usedAt = 0;
   let dialog = null, nextTab = 0;
   let saved = [];
   const tabs = new Map();
@@ -165,7 +168,7 @@ export function browserService({
   // Frames are produced only while someone is watching.
   function syncCast() {
     casting = casting.then(async()=>{
-      const target = context && viewer && Date.now()-viewed < 40000 ? page : null;
+      const target = context && watching() ? page : null;
       if (cast?.page === target) return;
       const old = cast;
       cast = null;
@@ -186,7 +189,11 @@ export function browserService({
     }).catch(()=>{ cast = null; });
     return casting;
   }
-  const idle = setInterval(()=>{ if (cast && Date.now()-viewed >= 40000) syncCast(); },10000);
+  function watching() {
+    for (const [key,at] of viewers) if (Date.now()-at >= watchAge) viewers.delete(key);
+    return viewers.size > 0;
+  }
+  const idle = setInterval(()=>{ if (cast && !watching()) syncCast(); },10000);
   idle.unref();
 
   // A native dialog freezes the page. Stop waiting for the action that opened it.
@@ -297,30 +304,17 @@ export function browserService({
     } else throw new Error('操作无效。');
   }
 
-  const digest = value => createHash('sha256').update(String(value)).digest();
-  // The relay server has already checked the login and its password for "browser-open".
+  // The relay server has already checked the login. Signing in to the workbench is the only sign-in.
   async function panel({action,scope,body}, signal) {
     if (!/^[a-f0-9]{32}$/.test(scope || '')) throw new Error('浏览器仅限 HTTPS 登录后使用。');
-    if (action === 'browser-open') {
-      await ensure();
-      const token = randomBytes(32).toString('hex');
-      viewer = {scope,digest:digest(token),until:Date.now()+panelAge};
-      viewed = Date.now();
-      changed();
-      await syncCast();
-      return {token,version:0,state:await state()};
-    }
-    if (!viewer || viewer.scope !== scope || viewer.until < Date.now() || !timingSafeEqual(viewer.digest,digest(body?.token))) {
-      throw Object.assign(new Error('浏览器已在其他页面打开或授权已过期，请重新验证。'),{code:'ACCESS_DENIED'});
-    }
-    const mine = viewer;
-    viewed = Date.now();
+    const key = scope + ':' + (/^[a-z0-9]{1,32}$/i.test(body?.view || '') ? body.view : '');
     if (action === 'browser-close') {
-      viewer = null;
-      if (control === 'human') setControl('ai');
+      viewers.delete(key);
+      if (!watching() && control === 'human') setControl('ai');
       await syncCast();
       return {ok:true};
     }
+    viewed = Date.now();
     if (action === 'browser-input') {
       if (!Array.isArray(body.events) || body.events.length > 100) throw new Error('操作无效。');
       for (const event of body.events) {
@@ -330,18 +324,29 @@ export function browserService({
       return {ok:true};
     }
     if (action !== 'browser-frame') throw new Error('操作无效。');
+    if (!viewers.has(key) && viewers.size >= 8) throw new Error('打开浏览器面板的页面过多，请先关闭一些。');
+    viewers.set(key,viewed);
+    await ensure();
     if (!cast) syncCast();
     const after = Number.isSafeInteger(body.after) ? body.after : 0;
     if (version <= after) await wait(25000,signal);
     signal?.throwIfAborted();
-    if (viewer !== mine) throw Object.assign(new Error('浏览器已在其他页面打开。'),{code:'ACCESS_DENIED'});
     viewed = Date.now();
+    if (viewers.has(key)) viewers.set(key,viewed);
     const reached = version;
     return {version:reached,state:await state(),image:image && imageVersion > after ? image : undefined};
   }
+  function used(asking) {
+    const now = Date.now();
+    if (now-usedAt > 60000 || (asking && operator() !== 'human')) use++;
+    usedAt = now;
+  }
+  function activity() {
+    return {use,active:Date.now()-usedAt < 60000,asking:operator() === 'human' && !!request};
+  }
 
   return {
-    ensure,act,visit,history,tab,answer,state,panel,setControl,operator,wait,
+    ensure,act,visit,history,tab,answer,state,panel,setControl,operator,wait,used,activity,
     page:()=>page,dialog:()=>dialog,saved:()=>saved,
     async close() {
       clearInterval(idle);

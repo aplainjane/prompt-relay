@@ -56,7 +56,7 @@ Each conversation keeps its own text and selected attachments when you switch aw
 
 The task bar lists running tasks and unseen results. Tool activity appears with its reply and collapses on completion. Keep the Windows workstation and connector running. Sign in on another device to follow live progress. Open Tasks to revisit recent results or scroll up in a conversation for older messages.
 
-Type a follow-up during generation. **Codex** steers the active turn. **Claude Code** accepts the message in the same session and may respond after the current turn. **Antigravity** queues it for the next turn.
+Type a follow-up during generation and it is delivered at once. **Codex** steers the active turn. **Claude Code**, and **Antigravity** with Full Access, interrupt the step in progress to read it first. In read-only mode, Antigravity queues it for the next turn.
 
 ### Replies and files
 
@@ -72,6 +72,6 @@ You need a Windows workstation with your chosen clients and a trusted Linux serv
 2. Open the [local entry point](http://127.0.0.1:18444/) on the workstation. Use the one-time setup code to create your account. For an upgrade, use your previous access password.
 3. Open the [server address](../deployment.md#访问) on your phone or Mac and sign in with the same account. **已连接** means the workstation is connected.
 
-Use trusted HTTPS. Reserve HTTP for a trusted LAN. Codex, Claude Cage and Antigravity start in read-only mode. Enter your workspace password again to enable [Full Access](../deployment.md#完全访问) for all conversations in that client. After a new login, each client that previously used Full Access prompts for verification before restoring it.
+Use trusted HTTPS. Reserve HTTP for a trusted LAN. Codex, Claude Cage and Antigravity start in read-only mode. One click enables [Full Access](../deployment.md#完全访问) for all conversations in that client. Signing in is the only check and your choice is restored after a new login, so protect every signed-in device.
 
 [Account management](../deployment.md#创建账号与重置密码) · [Attachment storage](../deployment.md#模型和附件) · [Conversation continuity](../deployment.md#项目与续聊) · [Maintenance](../deployment.md#日常使用)

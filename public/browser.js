@@ -2,19 +2,12 @@
 
 // The shared workstation browser. Everything typed here goes straight to the page and never into a chat job.
 const relayBrowser = (() => {
-  const saved = 'relay.browser.v1';
   const blank = ' ';
-  let token = null, open = false, epoch = 0, after = 0;
+  const page = Array.from(crypto.getRandomValues(new Uint8Array(8)),x=>x.toString(16).padStart(2,'0')).join('');
+  let open = false, epoch = 0, after = 0, handled = 0;
   let view = null, sending = false, queue = [], press = null, lastTap = null, movedAt = 0;
   let ui;
 
-  function remember(value) {
-    token = value;
-    try {
-      if (value) sessionStorage.setItem(saved,value);
-      else sessionStorage.removeItem(saved);
-    } catch {}
-  }
   const human = () => view?.control === 'human';
 
   function show(value) {
@@ -24,42 +17,24 @@ const relayBrowser = (() => {
     epoch++;
     queue = [];
     press = null;
-    if (!value) return;
-    if (!token) try { token = sessionStorage.getItem(saved); } catch {}
-    if (token) watch();
-    else askPassword();
-  }
-  function askPassword(message = '') {
-    remember(null);
-    epoch++;
-    ui.auth.hidden = false;
-    ui.body.hidden = true;
-    setMessage('browser-auth-error',message);
-    ui.password.focus();
-  }
-  async function unlock(event) {
-    event.preventDefault();
-    const password = ui.password.value;
-    ui.password.value = '';
-    ui.confirm.disabled = true;
-    setMessage('browser-auth-error','');
-    const mine = ++epoch;
-    try {
-      const result = await request('browser/open',{password});
-      if (mine !== epoch || !open) return;
-      remember(result.token);
-      render(result.state);
-      watch();
-    } catch (error) {
-      if (mine === epoch) askPassword(error.message);
-    } finally { ui.confirm.disabled = false; }
+    if (value) watch();
   }
   async function close() {
-    const old = token;
-    remember(null);
     show(false);
     clear();
-    if (old) await request('browser/close',{token:old}).catch(()=>{});
+    await request('browser/close',{view:page}).catch(()=>{});
+  }
+  // Slide the panel in when an assistant starts using the browser. Closing it lasts until the next use.
+  function follow(activity) {
+    if (!ui || !secureAccess || !activity) return;
+    ui.toggle.classList.toggle('busy',activity.active || activity.asking);
+    if (activity.use < handled) handled = 0;
+    if (activity.use === handled || !(activity.active || activity.asking) || document.hidden) return;
+    handled = activity.use;
+    if (open) return;
+    // On a phone the panel covers the chat, so it only opens by itself when the user is needed.
+    if (matchMedia('(max-width: 1080px)').matches && !activity.asking) return toast('AI 正在使用浏览器，点地球图标查看');
+    show(true);
   }
   function clear() {
     view = null;
@@ -72,15 +47,14 @@ const relayBrowser = (() => {
   async function watch() {
     const mine = ++epoch;
     after = 0;
-    ui.auth.hidden = true;
-    ui.body.hidden = false;
-    while (open && token && mine === epoch) {
+    ui.status.textContent = '正在打开浏览器…';
+    while (open && mine === epoch) {
       if (document.hidden) {
         await new Promise(done=>document.addEventListener('visibilitychange',done,{once:true}));
         continue;
       }
       try {
-        const frame = await request('browser/frame',{token,after},AbortSignal.timeout?.(45000));
+        const frame = await request('browser/frame',{view:page,after},AbortSignal.timeout?.(45000));
         if (mine !== epoch) return;
         after = frame.version;
         if (frame.image) {
@@ -90,9 +64,8 @@ const relayBrowser = (() => {
         render(frame.state);
       } catch (error) {
         if (mine !== epoch) return;
-        if (error.code === 'ACCESS_DENIED') return askPassword(error.message);
         if (!authenticated) return;
-        ui.status.textContent = '画面暂时中断，正在重试…';
+        ui.status.textContent = error.status === 502 ? error.message : '画面暂时中断，正在重试…';
         await new Promise(done=>setTimeout(done,2500));
       }
     }
@@ -111,6 +84,8 @@ const relayBrowser = (() => {
       option.selected = row.active;
       return option;
     }));
+    // With a single tab, a second close button next to the panel's own is easy to hit by mistake.
+    ui.drop.hidden = state.tabs.length < 2;
     const file = state.downloads.at(-1);
     ui.status.textContent = file ? ({saving:'正在下载 ',saved:'已保存到工作站 ',failed:'下载失败 '})[file.status] + file.name :
       mine ? '由你操作，AI 已暂停。' : 'AI 可以操作，你可以随时接手。';
@@ -124,7 +99,7 @@ const relayBrowser = (() => {
   }
 
   function send(event) {
-    if (!token) return;
+    if (!open) return;
     const last = queue.at(-1);
     if (event.type === 'move' && last?.type === 'move') queue[queue.length-1] = event;
     else if (event.type === 'wheel' && last?.type === 'wheel') {
@@ -138,15 +113,14 @@ const relayBrowser = (() => {
     if (sending) return;
     sending = true;
     try {
-      while (queue.length && token) {
+      while (queue.length && open) {
         const events = queue.splice(0,100);
         const mine = epoch;
-        try { await request('browser/input',{token,events}); }
+        try { await request('browser/input',{view:page,events}); }
         catch (error) {
           queue = [];
           if (mine !== epoch) continue;
-          if (error.code === 'ACCESS_DENIED') askPassword(error.message);
-          else toast(error.message);
+          toast(error.message);
         }
       }
     } finally { sending = false; }
@@ -255,8 +229,8 @@ const relayBrowser = (() => {
 
   document.addEventListener('DOMContentLoaded',()=>{
     const get = name => byId('browser-' + name);
-    ui = {panel:byId('browser'),toggle:byId('browser-toggle'),auth:get('auth'),password:get('password'),confirm:get('confirm'),
-      body:get('body'),ai:get('ai'),human:get('human'),tabs:get('tabs'),add:get('add'),drop:get('drop'),
+    ui = {panel:byId('browser'),toggle:byId('browser-toggle'),
+      ai:get('ai'),human:get('human'),tabs:get('tabs'),add:get('add'),drop:get('drop'),
       back:get('back'),forward:get('forward'),reload:get('reload'),address:get('address'),stage:get('stage'),image:get('image'),
       keys:get('keys'),keyboard:get('keyboard'),status:get('status'),dialog:get('dialog'),dialogText:get('dialog-text'),
       dialogInput:get('dialog-input'),accept:get('accept'),dismiss:get('dismiss')};
@@ -264,7 +238,6 @@ const relayBrowser = (() => {
     ui.toggle.onclick = ()=>open ? close() : show(true);
     get('close').onclick = close;
     get('expand').onclick = ()=>get('expand').setAttribute('aria-pressed',String(ui.panel.classList.toggle('wide')));
-    ui.auth.onsubmit = unlock;
     ui.ai.onclick = ()=>send({type:'control',value:'ai'});
     ui.human.onclick = ()=>send({type:'control',value:'human'});
     get('nav').onsubmit = event=>{
@@ -290,5 +263,5 @@ const relayBrowser = (() => {
     ui.keys.addEventListener('compositionend',()=>setTimeout(()=>typed({isComposing:false})));
     ui.keys.addEventListener('focus',resetKeys);
   });
-  return {lock() { if (ui) { remember(null); show(false); clear(); } }};
+  return {follow,lock() { if (ui) { handled = 0; show(false); clear(); } }};
 })();

@@ -12,7 +12,6 @@ const chat = byId('scroll');
 const input = byId('prompt');
 const dialog = byId('transfer');
 const accessDialog = byId('access-dialog');
-const accessCode = byId('access-code');
 const secureAccess = window.isSecureContext && (location.protocol === 'https:' || location.hostname === '127.0.0.1');
 const project = byId('project');
 const projectFilter = byId('project-filter');
@@ -161,7 +160,6 @@ let httpsPort = 18443;
 let fullAccess = false;
 let unlocking = false;
 let restoringAccess = false;
-const reminded = new Set();
 let restoreAgain = false;
 
 function node(tag, className, label) {
@@ -210,10 +208,6 @@ function drawer(open) {
 
 function setAccess(full) {
   fullAccess = full;
-  if (!full) {
-    accessCode.value = '';
-    accessDialog.close();
-  }
   byId('access-read').setAttribute('aria-pressed', String(!full));
   byId('access-full').setAttribute('aria-pressed', String(full));
 }
@@ -222,13 +216,6 @@ function syncAccess() {
   setAccess(secureAccess && authenticated && typeof relayAccess !== 'undefined' && relayAccess.enabled(app));
   updateControls();
 }
-function remindAccess() {
-  if (!secureAccess || !authenticated || !online || fullAccess || restoringAccess || unlocking ||
-      reminded.has(app) || typeof relayAccess==='undefined' ||
-      !relayAccess.preferred(app) || document.querySelector('dialog[open]') ||
-      (stream && stream.access!=='full')) return;
-  openAccess(true);
-}
 async function restoreAccess() {
   if (!secureAccess || !authenticated || !online || restoringAccess || typeof relayAccess==='undefined') return;
   const token=generation;
@@ -236,6 +223,9 @@ async function restoreAccess() {
   updateControls();
   try {
     await relayAccess.restore();
+    // Signing in is enough. Clients left in full access return to it by themselves.
+    await Promise.all(Object.keys(clients).filter(client=>relayAccess.preferred(client) && !relayAccess.enabled(client))
+      .map(client=>relayAccess.unlock(client).catch(()=>{})));
   } finally {
     if (token===generation) {
       restoringAccess=false;
@@ -243,67 +233,40 @@ async function restoreAccess() {
       if (restoreAgain) {
         restoreAgain=false;
         restoreAccess();
-      } else remindAccess();
+      }
     }
   }
 }
 byId('access-read').onclick = async () => {
   if (!secureAccess || typeof relayAccess==='undefined' || stream) return;
   const client=app;
-  reminded.delete(client);
   const save=relayAccess.readOnly(client);
   setAccess(false);
   updateControls();
   try { await save; }
   catch { toast('当前页面已切为只读，工作站未确认保存，请重试。'); }
 };
-function openAccess(reminder=false) {
+async function openAccess() {
   if (fullAccess || (stream && stream.access!=='full') || unlocking) return;
-  reminded.add(app);
-  byId('access-reminder').hidden=byId('access-skip').hidden=!reminder;
-  byId('access-reminder').textContent=clients[app].name+' 上次使用了完全访问。请再次输入工作台密码，验证前保持只读。';
-  byId('access-confirm').textContent=reminder?'验证并恢复完全访问':'确认开启完全访问';
-  byId('access-insecure').hidden = secureAccess;
-  byId('access-form').hidden = !secureAccess;
-  byId('access-https').href = 'https://' + location.hostname + ':' + httpsPort + '/';
-  setMessage('access-error', '');
-  accessDialog.showModal();
-  if (secureAccess) accessCode.focus();
-}
-byId('access-full').onclick = () => openAccess();
-byId('access-skip').onclick = byId('access-cancel').onclick = () => accessDialog.close();
-accessDialog.onclose = () => { accessCode.value = ''; };
-byId('access-form').onsubmit = async event => {
-  event.preventDefault();
-  if (!secureAccess || !accessDialog.open || unlocking) return;
-  unlocking = true;
-  byId('access-confirm').disabled = true;
-  setMessage('access-error', '');
-  const client = app;
-  const token = generation;
-  try {
-    if (typeof relayAccess === 'undefined') throw new Error('授权组件未加载，请刷新页面。');
-    const result = relayAccess.unlock(accessCode.value, app);
-    accessCode.value = '';
-    await result;
-    if (token!==generation) return;
-    if (!accessDialog.open || !authenticated || client!==app) {
-      relayAccess.lock(client);
-      return syncAccess();
-    }
-    setAccess(true);
-    accessDialog.close();
-  } catch (error) {
-    if (token!==generation || !accessDialog.open || client!==app) return;
-    accessCode.value = '';
-    setMessage('access-error', error.message);
-    accessCode.focus();
-  } finally {
-    unlocking = false;
-    byId('access-confirm').disabled = false;
-    updateControls();
+  if (!secureAccess) {
+    byId('access-https').href='https://'+location.hostname+':'+httpsPort+'/';
+    return accessDialog.showModal();
   }
-};
+  unlocking=true;
+  const client=app, token=generation;
+  try {
+    if (typeof relayAccess==='undefined') throw new Error('授权组件未加载，请刷新页面。');
+    await relayAccess.unlock(client);
+    if (token===generation) toast(clients[client].name+' 已开启完全访问');
+  } catch (error) {
+    if (token===generation) toast(error.message);
+  } finally {
+    unlocking=false;
+    if (token===generation) syncAccess();
+  }
+}
+byId('access-full').onclick = openAccess;
+byId('access-cancel').onclick = () => accessDialog.close();
 window.addEventListener('pageshow', event => {
   if (event.persisted && authenticated) status().then(restoreAccess);
 });
@@ -317,13 +280,13 @@ window.addEventListener('storage', event=>{
 function updateControls() {
   byId('send').hidden = Boolean(stream);
   byId('compose').classList.toggle('running',!!stream);
-  const queue=app==='antigravity';
+  const queue=app==='antigravity' && stream?.access!=='full';
   const steer=byId('steer');
   steer.hidden=!stream;
   steer.textContent=stream?.delivering?'发送中':queue?'排队':'补发';
-  steer.title=queue?'在本轮结束后自动发送':'向当前任务补发指令';
+  steer.title=queue?'在本轮结束后自动发送':'立即转达，会中断正在进行的一步';
   input.placeholder=!stream ? '给 '+clients[app].name+' 发送消息，键入 / 查看指令' :
-    stream.access==='full' && !fullAccess ? '请先验证完全访问' :
+    stream.access==='full' && !fullAccess ? '请先开启完全访问' :
     queue?'本轮结束后发送…':'补充或调整当前指令…';
   checkSize();
   byId('forward-chat').disabled = Boolean(stream) || reading || !historyRows.length;
@@ -374,8 +337,8 @@ function lock(reason = '') {
   try { sessionStorage.removeItem('relay.client'); } catch {}
   restoringAccess=false;
   restoreAgain=false;
-  reminded.clear();
   setAccess(false);
+  accessDialog.close();
   statusEpoch++;
   readEpoch++;
   listEpoch++;
@@ -599,12 +562,8 @@ function setClient(key) {
   try { sessionStorage.setItem('relay.client',key); } catch {}
   syncAccess();
   if (byId('model').dataset.app !== app) renderModels([]);
-  const cage = app === 'claude';
   byId('access').setAttribute('aria-label', clients[app].name + ' 权限');
-  byId('access-full').title = '允许 '+clients[app].name+' 使用全部可用工具';
-  byId('access-title').textContent = clients[app].name + ' 完全访问';
-  byId('access-description').textContent = '将为 '+clients[app].name+' 的所有会话开启可用的内建工具和 MCP，允许直接执行命令、联网、读写文件，范围可能超出项目目录。'+
-    (cage ? 'Claude 在虚拟机中运行，也可通过 computer 操作 Windows。' : '')+'请只发送可信指令。';
+  byId('access-full').title = '允许 '+clients[app].name+' 使用全部工具：执行命令、联网和读写文件';
   byId('workspace').dataset.app = app;
   const client = clients[app];
   byId('client').replaceChildren(icon(client.icon), client.name);
@@ -1179,7 +1138,7 @@ function olderMessages() {
   const fragment = document.createDocumentFragment();
   for (const row of historyRows.slice(firstRow, end)) {
     const el=message(row.role,row.text,row.files,row.steps);
-    if (row.supplement) markSupplement(el,app);
+    if (row.supplement) markSupplement(el);
     fragment.append(el);
   }
   box.prepend(fragment);
@@ -1392,7 +1351,6 @@ async function selectChat(key, row = null, extra = '', files = [], task = null) 
   paintHistory(base || [],stream?.base ? stream.cursor : stream?.state==='done' ? null : stored?.cursor);
   resize();
   updateControls();
-  remindAccess();
   if (stream) {
     mountJob(stream);
     if (stream.state==='running' && stream.input && !stream.base) hydrateJob(stream);
@@ -1582,15 +1540,15 @@ function openJob(j) {
   selectChat(j.app,row,'',[],j);
 }
 
-function markSupplement(entry,client) {
+function markSupplement(entry) {
   entry.classList.add('supplement');
-  entry.prepend(node('small','',client==='antigravity'?'排队消息':'补充指令'));
+  entry.prepend(node('small','','补充指令'));
 }
 function showSupplements(j,reply) {
   const lines=j.supplements || [];
   for (let i=Number(reply.dataset.count || 0);i<lines.length;i++) {
     const entry=message('user',lines[i]);
-    markSupplement(entry,j.app);
+    markSupplement(entry);
     reply.before(entry);
   }
   reply.dataset.count=String(lines.length);
@@ -1618,6 +1576,7 @@ async function syncTasks(restore=false) {
     const data=await request('jobs',undefined,AbortSignal.timeout?.(10000));
     if (token!==generation) return;
     applyPreferences(data.preferences);
+    if (typeof relayBrowser!=='undefined') relayBrowser.follow(data.browser);
     const found=new Set();
     let seen=[];
     try { seen=JSON.parse(sessionStorage.getItem('relay.seenJobs') || '[]'); } catch {}
@@ -1709,6 +1668,7 @@ async function pollJob(j) {
     const path='job?job='+j.job+'&v='+(j.painted ?? -1)+(j.input?'':'&input=1');
     const data=await request(path,undefined,AbortSignal.timeout?.(30000));
     if (generation!==token || stream!==j || (j.delivering && data.state!=='running')) return;
+    if (typeof relayBrowser!=='undefined') relayBrowser.follow(data.browser);
     if (data.unchanged) {
       if (!j.base && Date.now()-(j.historyChecked || 0)>15000) hydrateJob(j);
       return;
@@ -1812,8 +1772,8 @@ function failJob(j,error) {
   if (j.state!=='stopped') j.state='failed';
   if (j.code==='ACCESS_DENIED') {
     relayAccess.lock(j.app);
-    reminded.delete(j.app);
     syncAccess();
+    restoreAccess();
   }
   if (stream!==j) { renderTasks(); return; }
   byId('fork').hidden=!(j.code==='CODEX_BUSY' && app==='codex' && id);
@@ -1835,7 +1795,6 @@ function failJob(j,error) {
   bindDraft(key);
   setMessage('warning',j.error);
   releaseJob(j);
-  remindAccess();
 }
 
 async function stopJob() {
@@ -1929,14 +1888,13 @@ async function steerJob() {
       resize();
       pollJob(j);
     }
-    toast(j.app==='antigravity'?'已加入当前会话的队列':'已补发到 '+clients[j.app].name);
+    toast(j.app==='antigravity' && j.access!=='full'?'已加入当前会话的队列':clients[j.app].name+' 已收到');
   } catch (error) {
     if (token!==generation) return;
     if (error.code==='ACCESS_DENIED') {
       relayAccess.lock(j.app);
-      reminded.delete(j.app);
       syncAccess();
-      remindAccess();
+      restoreAccess();
     }
     toast(error.message);
   } finally {
@@ -2058,7 +2016,7 @@ function chooseCommand(row,arg='') {
   } else {
     const prefix=row.skill && app==='codex'?'$':'/';
     replaceCommand(prefix+row.name+' '+arg);
-    if (row.full && !fullAccess) toast('使用此技能需要先验证完全访问');
+    if (row.full && !fullAccess) toast('使用此技能需要先开启完全访问');
   }
 }
 function showCommands() {

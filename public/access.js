@@ -48,15 +48,15 @@ const relayAccess = (() => {
   }
 
   async function importKey(key) {
-    if (!valid(key)) throw new Error('授权失败，请重新验证。');
+    if (!valid(key)) throw new Error('授权失败，请重试。');
     return crypto.subtle.importKey('raw',encode(key),{name:'HMAC',hash:'SHA-256'},false,['sign']);
   }
 
-  async function unlock(password, app) {
-    if (!apps.includes(app) || !window.isSecureContext || !crypto.subtle) throw new Error('请从可信 HTTPS 入口授权。');
+  async function unlock(app) {
+    if (!apps.includes(app) || !window.isSecureContext || !crypto.subtle) throw new Error('请从可信 HTTPS 入口开启。');
     versions.set(app,(versions.get(app) || 0)+1);
     const revision = versions.get(app);
-    const result = await request('unlock',{app,password});
+    const result = await request('unlock',{app});
     const key = await importKey(result.key);
     if (revision !== versions.get(app)) throw new Error('授权已取消。');
     keys.set(app,key);
@@ -95,9 +95,20 @@ const relayAccess = (() => {
   }
 
   async function sign({ app, access, job, id, projectId, fork, text, model = 'default', files = [], effort = 'default' }, action='send') {
-    const key = keys.get(app);
-    if (!key || !window.isSecureContext || !crypto.subtle) throw new Error('完全访问授权已过期。');
-    const {nonce} = await request('ticket',{proof:{app}});
+    let key = keys.get(app);
+    if (!key || !window.isSecureContext || !crypto.subtle) throw new Error('请先开启完全访问。');
+    let ticket;
+    try { ticket = await request('ticket',{proof:{app}}); }
+    catch (error) {
+      if (error.code !== 'ACCESS_DENIED') throw error;
+      // The workstation restarted or the grant expired. Renew it unless another page chose read-only.
+      const saved = await request('ticket',{proof:{app,restore:true}});
+      if (!saved.preferred || key !== keys.get(app)) throw error;
+      await unlock(app);
+      key = keys.get(app);
+      ticket = await request('ticket',{proof:{app}});
+    }
+    const {nonce} = ticket;
     if (!valid(nonce)) throw new Error('未取得授权凭证。');
     const fields = action==='steer' ? ['steer',app,access,job,text] :
       ['send',app,access,id ?? null,projectId || null,fork === true,text,model,files,effort];

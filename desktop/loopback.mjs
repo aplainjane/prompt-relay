@@ -10,7 +10,7 @@ const localHost = address + ':' + localPort;
 const localOrigin = 'http://' + localHost;
 const getPaths = new Set(['/', '/app.js', '/markdown-it.min.js', '/files.js', '/relay.svg', '/access.js', '/browser.js', '/style.css', '/lucide.min.js', '/nacl.min.js', '/lan.js', '/api/status', '/api/jobs','/api/job','/api/models','/api/commands','/api/quota', '/api/list', '/api/read']);
 const postPaths = new Set(['/api/login', '/api/logout', '/api/preferences','/api/start','/api/steer','/api/stop','/api/send', '/api/rename','/api/ticket', '/api/unlock',
-  '/api/browser/open','/api/browser/frame','/api/browser/input','/api/browser/close']);
+  '/api/browser/frame','/api/browser/input','/api/browser/close']);
 const responseHeaders = [
   'content-type', 'cache-control', 'content-security-policy', 'x-content-type-options', 'referrer-policy',
 ];

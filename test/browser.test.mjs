@@ -9,7 +9,7 @@ import { randomBytes } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { browserService, hostAllowed, kernelPath, webAddress } from '../desktop/browser/service.mjs';
-import { callTool, handleMcp, listenMcp, tools } from '../desktop/browser/tools.mjs';
+import { callTool, handleMcp, listenMcp, mcpSession, tools } from '../desktop/browser/tools.mjs';
 
 test('addresses are limited to the web and the optional host list',()=>{
   assert.equal(webAddress('example.com/a').href,'https://example.com/a');
@@ -92,8 +92,7 @@ test('only one side operates, and passwords stay with the person',{skip},async()
   await say('browser_open',{url:origin});
   const secret = await find('textbox "Secret"');
   await assert.rejects(say('browser_fill',{ref:secret,text:'x'}),/user only/);
-  const {token} = await browser.panel({action:'browser-open',scope});
-  const send = (...events)=>browser.panel({action:'browser-input',scope,body:{token,events}});
+  const send = (...events)=>browser.panel({action:'browser-input',scope,body:{view:'a',events}});
   await assert.rejects(send({type:'text',text:'x'}),/AI 操作/);
   await send({type:'control',value:'human'});
   await assert.rejects(say('browser_snapshot'),/user is operating/);
@@ -118,23 +117,44 @@ test('asking the user waits until the browser is handed back',{skip},async()=>{
   assert.match(await asking,/handed the browser back/);
 });
 
-test('the panel needs its own token, streams frames and has one viewer',{skip},async()=>{
-  await assert.rejects(browser.panel({action:'browser-open'}),/HTTPS/);
-  const first = await browser.panel({action:'browser-open',scope});
-  let after = 0, image;
-  for (let i=0;i<20 && !image;i++) {
-    const frame = await browser.panel({action:'browser-frame',scope,body:{token:first.token,after}});
-    after = frame.version;
-    image = frame.image;
-  }
-  assert.equal(Buffer.from(image,'base64').subarray(0,2).toString('hex'),'ffd8');
-  const denied = {code:'ACCESS_DENIED'};
+test('the panel needs a login, streams frames to several pages and hands back when the last one closes',{skip},async()=>{
+  await assert.rejects(browser.panel({action:'browser-frame',body:{view:'a'}}),/HTTPS/);
   const other = randomBytes(16).toString('hex');
-  await assert.rejects(browser.panel({action:'browser-frame',scope,body:{token:'0'.repeat(64),after}}),denied);
-  await assert.rejects(browser.panel({action:'browser-frame',scope:other,body:{token:first.token,after}}),denied);
-  const second = await browser.panel({action:'browser-open',scope:other});
-  await assert.rejects(browser.panel({action:'browser-input',scope,body:{token:first.token,events:[]}}),denied);
-  assert.deepEqual(await browser.panel({action:'browser-close',scope:other,body:{token:second.token}}),{ok:true});
+  const watch = async (login,view)=>{
+    let after = 0, image;
+    for (let i=0;i<20 && !image;i++) {
+      const frame = await browser.panel({action:'browser-frame',scope:login,body:{view,after}});
+      after = frame.version;
+      image = frame.image;
+    }
+    assert.equal(Buffer.from(image,'base64').subarray(0,2).toString('hex'),'ffd8');
+  };
+  await watch(scope,'a');
+  await watch(other,'b');
+  await browser.panel({action:'browser-input',scope,body:{view:'a',events:[{type:'control',value:'human'}]}});
+  await browser.panel({action:'browser-close',scope,body:{view:'a'}});
+  assert.equal(browser.operator(),'human');
+  await browser.panel({action:'browser-close',scope:other,body:{view:'b'}});
+  assert.equal(browser.operator(),'ai');
+});
+
+test('the workbench learns when an assistant starts using the browser or needs the user',{skip},async t=>{
+  const start = browser.activity().use;
+  const now = Date.now();
+  t.mock.method(Date,'now',()=>now+61000);
+  assert.equal(browser.activity().active,false);
+  await say('browser_tabs',{action:'list'});
+  await say('browser_tabs',{action:'list'});
+  assert.deepEqual(browser.activity(),{use:start+1,active:true,asking:false});
+  // A cancelled request stops waiting and leaves no pending question.
+  const control = new AbortController();
+  const asking = callTool(browser,'browser_ask_user',{message:'Sign in'},control.signal);
+  await new Promise(done=>setTimeout(done,300));
+  assert.deepEqual(browser.activity(),{use:start+2,active:true,asking:true});
+  control.abort();
+  assert.match((await asking).content[0].text,/Still waiting/);
+  browser.setControl('ai');
+  assert.equal(browser.activity().asking,false);
 });
 
 test('the host list also stops redirects and clicked links',{skip},async()=>{
@@ -187,4 +207,15 @@ test('tool errors do not repeat page text or typed text',async()=>{
   assert.equal(result.isError,true);
   assert.equal(result.content[0].text,'Timeout');
   assert.equal(await handleMcp({method:'notifications/initialized'},stub),undefined);
+});
+
+test('a cancelled call stops while others continue',async()=>{
+  let control = 'ai';
+  const stub = {operator:()=>control,async ensure(){},setControl(value){ control = value; },
+    wait:(ms,signal)=>new Promise(done=>signal.addEventListener('abort',done,{once:true}))};
+  const serve = mcpSession(stub);
+  const waiting = serve({id:7,method:'tools/call',params:{name:'browser_ask_user',arguments:{message:'x'}}});
+  await new Promise(done=>setTimeout(done,20));
+  assert.equal(await serve({method:'notifications/cancelled',params:{requestId:7}}),undefined);
+  assert.match((await waiting).result.content[0].text,/Still waiting/);
 });

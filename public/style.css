@@ -263,11 +263,6 @@ article { margin: 25px 0; overflow-wrap: anywhere; }
 #access-read[aria-pressed=true] { background: var(--soft); color: var(--accent); }
 #access-full[aria-pressed=true] { background: #ffeadb; color: #923a0d; }
 #access-dialog p { margin: 0 0 16px; }
-#access-dialog .field { margin: 6px 0 14px; }
-#access-confirm { width: 100%; }
-#access-reminder { padding: 10px 12px; color: #82370e; background: #fff2e6; border-radius: 9px; }
-#access-skip { width: 100%; margin-top: 6px; }
-#access-error { margin-top: 10px; color: #a13718; overflow-wrap: anywhere; }
 #access-https { display: inline-flex; align-items: center; gap: 6px; color: var(--accent); }
 #jump { position: absolute; bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%); background: white; border: 1px solid var(--line); border-radius: 50%; box-shadow: 0 3px 10px #0001; }
 #attachments, .sent-files { display: flex; gap: 9px; max-width: 100%; }
@@ -393,10 +388,6 @@ dialog .side-head { padding: 12px 0; }
 #browser-control { display: flex; background: var(--wash); border-radius: 8px; padding: 3px; }
 #browser-control button { padding: 5px 10px; font-size: 13px; }
 #browser-control button[aria-pressed=true] { background: white; color: var(--accent); font-weight: 600; box-shadow: 0 1px 3px #1119202b; }
-#browser-auth { padding: 24px; width: min(420px,100%); margin: 0 auto; }
-#browser-auth .field { margin: 6px 0 14px; }
-#browser-auth .primary { width: 100%; }
-#browser-auth-error { color: #a13718; margin-top: 10px; }
 #browser-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 #browser-tabs { flex: 1; min-width: 0; height: 34px; }
 #browser-nav .field { flex: 1; min-width: 0; }
@@ -411,7 +402,13 @@ dialog .side-head { padding: 12px 0; }
 #browser-keys { position: absolute; left: 0; bottom: 0; width: 1px; height: 1px; min-height: 0; padding: 0; opacity: 0; font-size: 16px; pointer-events: none; }
 .browser-foot { font-size: 12px; color: var(--muted); padding-bottom: calc(6px + env(safe-area-inset-bottom)); }
 .browser-foot span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#browser-toggle.busy::after { content: ""; position: absolute; top: 5px; right: 5px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+#browser-toggle { position: relative; }
 #browser-toggle[aria-expanded=true] { background: var(--soft); color: var(--accent); }
+@media (prefers-reduced-motion: no-preference) {
+  #browser:not([hidden]) { animation: browser-in .18s ease-out; }
+  @keyframes browser-in { from { transform: translateX(28px); opacity: .4; } }
+}
 @media (max-width: 1080px) {
   #browser { position: fixed; inset: 0; z-index: 4; }
   #browser-expand { display: none; }

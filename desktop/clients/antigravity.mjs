@@ -200,7 +200,7 @@ export function permissionOutcome(access,options) {
   return once?.optionId ? {outcome:'selected',optionId:once.optionId} : {outcome:'cancelled'};
 }
 // The print interface accepts text. ACP also accepts native image content blocks and MCP servers for one session.
-async function sendAcp({cwd,signal,model,session,text,images,onDelta,effort,events,access}) {
+async function sendAcp({turn,cwd,signal,model,session,text,images,onDelta,effort,events,access}) {
   const args = agyTools(access,true);
   const child = spawn(executable(),args,{cwd,windowsHide:true,signal});
   child.stderr.resume();
@@ -262,11 +262,17 @@ async function sendAcp({cwd,signal,model,session,text,images,onDelta,effort,even
       }
     }
     const prompt = [{type:'text',text},...images.map(i=>({type:'image',mimeType:i.type,data:i.data}))];
-    await call('session/prompt',{sessionId,prompt});
+    if (turn) turn.cancel=()=>write({method:'session/cancel',params:{sessionId}});
+    const running=call('session/prompt',{sessionId,prompt});
+    if (turn?.interrupted) turn.cancel();
+    const {stopReason}=await running;
+    // A follow-up is waiting. Keep what was written and continue in the same session.
+    if (stopReason==='cancelled' && turn?.interrupted) return {id:'cli:'+sessionId,text:answer.trim(),files};
     if (/^⚠.*(?:quota|limit reached|exhausted)/i.test(answer.trim())) throw new Error('当前模型额度已用尽，请切换模型。');
     if (!answer.trim() && !files.length) throw new Error('Antigravity 返回了空消息。');
     return {id:'cli:'+sessionId,text:answer.trim(),files};
   } finally {
+    if (turn) turn.cancel=null;
     clearTimeout(timeout);
     lines.close();
     child.kill();
@@ -281,7 +287,7 @@ export async function send(id,text,onDelta,signal,model='default',cwd,fork,acces
   cwd ||= process.env.RELAY_WORKSPACE;
   if (!cwd || !isAbsolute(cwd)) throw new Error('请选择有效的 Antigravity 工作目录');
   return queuedTurns(id,text,images,events,signal,onDelta,
-    (thread,prompt,pictures)=>sendTurn(thread,prompt,onDelta,signal,model,cwd,pictures,effort,events,access));
+    (thread,prompt,pictures,turn)=>sendTurn(thread,prompt,onDelta,signal,model,cwd,pictures,effort,events,access,turn));
 }
 
 export async function queuedTurns(id,text,images,events,signal,onDelta,run) {
@@ -289,11 +295,17 @@ export async function queuedTurns(id,text,images,events,signal,onDelta,run) {
   // including when the initial prompt created a branch from Desktop history.
   const queue=[];
   const answers=[], files=[];
-  events?.steer?.(value=>queue.push(value));
+  let turn;
+  events?.steer?.(value=>{
+    queue.push(value);
+    turn.interrupted=true;
+    turn.cancel?.();
+  });
   try {
     while (true) {
-      const result=await run(id,text,images);
-      answers.push(result.text);
+      turn={interrupted:false,cancel:null};
+      const result=await run(id,text,images,turn);
+      if (result.text) answers.push(result.text);
       files.push(...result.files);
       if (!queue.length) return {...result,text:answers.join('\n\n'),files};
       signal.throwIfAborted();
@@ -302,17 +314,17 @@ export async function queuedTurns(id,text,images,events,signal,onDelta,run) {
       text=queue.shift();
       images=[];
       onDelta('\n\n');
-      events?.stage('正在处理排队消息');
+      events?.stage('正在处理补充消息');
     }
   } finally { events?.steer?.(null); }
 }
 
-async function sendTurn(id,text,onDelta,signal,model,cwd,images,effort,events,access) {
+async function sendTurn(id,text,onDelta,signal,model,cwd,images,effort,events,access,turn) {
   events?.stage('正在连接 Antigravity');
   const binary = executable();
   const parsed=slash(text);
   const match=parsed.name && (await commands(cwd,signal)).find(c=>c.name===parsed.name);
-  if (match?.full && access!=='full') throw new Error('请先验证完全访问，再使用项目技能。');
+  if (match?.full && access!=='full') throw new Error('请先开启完全访问，再使用项目技能。');
   const command=match ? parsed : {};
   if (command.name && images.length) throw new Error('Antigravity 快捷指令请与图片分开发送。');
   const args=['--input-format','stream-json','--output-format','stream-json',
@@ -351,7 +363,7 @@ async function sendTurn(id,text,onDelta,signal,model,cwd,images,effort,events,ac
     }
   }
   signal.throwIfAborted();
-  if (images.length || (access==='full' && !command.name && browserReady())) return sendAcp({cwd,signal,model,session,text,images,onDelta,effort,events,access});
+  if (images.length || (access==='full' && !command.name)) return sendAcp({turn,cwd,signal,model,session,text,images,onDelta,effort,events,access});
   const cli=spawn(binary,args,{cwd,shell:false,windowsHide:true,signal,stdio:['pipe','pipe','pipe']});
   let failed=false;
   cli.on('error',()=>{ failed=true; });

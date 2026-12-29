@@ -13,7 +13,7 @@ const root = fileURLToPath(new URL('../',import.meta.url));
 const skip = process.platform === 'win32' ? 'the web service runs on Linux' :
   !existsSync(join(root,'public','vendor','nacl.min.js')) && 'run npm run assets first';
 
-test('the web service serves the page and passes browser requests to the desktop only after a password check',{skip},async t=>{
+test('the web service serves the page and passes browser requests to the desktop only after a login',{skip},async t=>{
   const folder = mkdtempSync(join(tmpdir(),'relay-server-'));
   for (const name of ['server','public']) cpSync(join(root,name),join(folder,name),{recursive:true});
   mkdirSync(join(folder,'private'));
@@ -44,12 +44,12 @@ test('the web service serves the page and passes browser requests to the desktop
   for (const path of ['/','/app.js','/browser.js','/access.js','/files.js','/lan.js','/style.css','/relay.svg','/lucide.min.js','/nacl.min.js','/markdown-it.min.js']) {
     assert.equal((await call(path)).status,200,path);
   }
-  assert.equal((await call('/api/browser/open',{password:'x'})).status,401);
+  assert.equal((await call('/api/browser/frame',{view:'a'})).status,401);
   const setupKey = readFileSync(join(folder,'private/setup-code.txt'),'utf8').trim();
   const signed = await call('/api/login',{username:'tester',password:'test-password',setupKey});
   assert.equal(signed.status,200,signed.text);
   cookie = signed.cookie;
-  assert.equal((await call('/api/browser/frame',{token:'x'})).status,503);
+  assert.equal((await call('/api/browser/frame',{view:'a'})).status,503);
 
   desktop = connect(join(folder,'private/bridge.sock'));
   const seen = [];
@@ -60,15 +60,15 @@ test('the web service serves the page and passes browser requests to the desktop
   });
   await new Promise(done=>desktop.once('connect',done));
   await new Promise(done=>setTimeout(done,100));
-  assert.equal((await call('/api/browser/open',{password:'wrong'})).status,403);
-  assert.equal(seen.length,0);
-  assert.equal(JSON.parse((await call('/api/browser/open',{password:'test-password'})).text).echo,'browser-open');
+  assert.equal(JSON.parse((await call('/api/browser/frame',{view:'a'})).text).echo,'browser-frame');
   assert.match(seen[0].scope,/^[a-f0-9]{32}$/);
   assert.doesNotMatch(JSON.stringify(seen),/test-password/);
-  // A newer frame request replaces the one still waiting for the same login.
-  const waiting = call('/api/browser/frame',{token:'t',after:1});
+  // The login is the only check, also for full access.
+  assert.equal(JSON.parse((await call('/api/unlock',{app:'codex'})).text).echo,'unlock');
+  // A newer frame request replaces the one still waiting for the same page.
+  const waiting = call('/api/browser/frame',{view:'a',after:1});
   await new Promise(done=>setTimeout(done,150));
-  assert.equal((await call('/api/browser/frame',{token:'t',after:2})).status,200);
+  assert.equal((await call('/api/browser/frame',{view:'a',after:2})).status,200);
   assert.equal((await waiting).status,504);
-  assert.equal((await call('/api/browser/other',{})).status,404);
+  assert.equal((await call('/api/browser/open',{})).status,404);
 });

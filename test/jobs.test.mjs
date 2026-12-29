@@ -32,6 +32,24 @@ test('Antigravity drains queued text in order on the returned CLI thread without
   assert.equal(accept,null);
 });
 
+test('an Antigravity follow-up cancels the running turn and continues in the same session',async()=>{
+  const calls=[], shown=[];
+  let accept;
+  const events={steer:fn=>{accept=fn},stage(){},thread(){}};
+  const run=async (id,text,images,turn)=>{
+    calls.push([id,text]);
+    if (calls.length>1) return {id,text:'second answer',files:[]};
+    await new Promise(done=>{ turn.cancel=done; });
+    assert(turn.interrupted);
+    return {id:'cli:one',text:'partial',files:[]};
+  };
+  const result=queuedTurns(null,'first',[],events,new AbortController().signal,text=>shown.push(text),run);
+  accept('change');
+  const answer=await result;
+  assert.deepEqual(calls,[[null,'first'],['cli:one','change']]);
+  assert.equal(answer.text,'partial\n\nsecond answer');
+});
+
 const task = (id,app='codex') => ({owner:'login',text:'prompt',id,app,job:randomBytes(16).toString('hex')});
 test('a second login for the same owner can follow a task and recover the completed result after restart',async t=>{
   const dir=mkdtempSync(join(tmpdir(),'relay-jobs-'));

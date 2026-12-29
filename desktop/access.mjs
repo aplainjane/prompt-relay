@@ -3,15 +3,15 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 function denied() {
-  return Object.assign(new Error('完全访问授权无效或过期，请重新验证登录密码。'), { code:'ACCESS_DENIED' });
+  return Object.assign(new Error('完全访问授权无效或过期，请重新开启。'), { code:'ACCESS_DENIED' });
 }
 
 // The server supplies the login scope. The browser holds only an opaque
-// resume token across reloads. It cannot request a new grant without a password.
+// resume token across reloads. A new grant needs a signed-in workbench session.
 export function accessGuard(preferenceFile) {
   const pending = new Map();
   const grants = new Map();
-  // Only the clients that should prompt for reauthorization survive a restart.
+  // Only the chosen mode of each client survives a restart.
   const preferred = new Set();
   if (preferenceFile) {
     try {

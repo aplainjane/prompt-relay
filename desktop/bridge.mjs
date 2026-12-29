@@ -88,7 +88,11 @@ async function respond(message, delta, signal) {
   if (action === 'unlock') return guard.unlock(message.scope,app);
   if (access === 'full') guard.verify(message);
   else if (access !== 'read' || message.proof != null) throw new Error('权限参数无效。');
-  if (['jobs','job','stop'].includes(action)) return tasks.query(message);
+  if (['jobs','job','stop'].includes(action)) {
+    const result=tasks.query(message);
+    // The page follows this to open the browser panel as soon as an assistant uses it.
+    return browserReady() ? {...result,browser:sharedBrowser().activity()} : result;
+  }
   if (action==='steer') return tasks.steer(message,display(text));
   if (action==='rename') {
     const {id,title}=message;
