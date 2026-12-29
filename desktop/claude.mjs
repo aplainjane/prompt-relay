@@ -1,3 +1,5 @@
+import { browserReady } from './browser.mjs';
+import { handleMcp, serverName } from './browser-tools.mjs';
 import { cageQuota } from './quota.mjs';
 import { claudeUsage } from './context.mjs';
 import { claudeCommands, slash } from './commands.mjs';
@@ -546,6 +548,9 @@ export async function send(id, text, onDelta, signal, model = 'default', cwd, fo
   if (model !== 'default') args.push('--model', model);
   if (effort) args.push('--effort', effort);
   args.push('--input-format','stream-json','--replay-user-messages');
+  // Claude runs inside the Cage VM. Its browser calls travel over this process, not over a network port.
+  const browsing=access==='full' && browserReady();
+  if (browsing) args.push('--mcp-config',JSON.stringify({mcpServers:{[serverName]:{type:'sdk',name:serverName}}}));
   const timeout = AbortSignal.timeout(7200000);
   events?.thread(expected);
   events?.stage('正在连接 Claude Code');
@@ -574,6 +579,15 @@ export async function send(id, text, onDelta, signal, model = 'default', cwd, fo
       });
     });
   }
+  const ended=new AbortController();
+  child.once('close',()=>ended.abort());
+  async function serveBrowser({request_id,request}) {
+    if (!browsing || request?.subtype!=='mcp_message' || request.server_name!==serverName) return;
+    // Notifications also need an acknowledgement on this transport.
+    const answer=await handleMcp(request.message,undefined,ended.signal) ?? {jsonrpc:'2.0',result:{},id:0};
+    if (child.stdin.writable) child.stdin.write(JSON.stringify({type:'control_response',
+      response:{subtype:'success',request_id,response:{mcp_response:answer}}})+'\n');
+  }
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
   const files = [];
   let streamed = '';
@@ -587,6 +601,7 @@ export async function send(id, text, onDelta, signal, model = 'default', cwd, fo
       if (!line.startsWith('{')) continue;
       let event;
       try { event = JSON.parse(line); } catch { continue; }
+      if (event.type==='control_request') { serveBrowser(event); continue; }
       if (event.parent_tool_use_id || event.session_id !== expected) continue;
       if (event.type==='user' && event.isReplay) pending.delete(event.uuid);
       if (event.type === 'system' && event.subtype === 'init') {

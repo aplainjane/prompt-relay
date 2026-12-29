@@ -46,6 +46,7 @@ const assets = new Map([
   ['/files.js', ['files.js', 'text/javascript']],
   ['/relay.svg', ['relay.svg', 'image/svg+xml']],
   ['/access.js', ['access.js', 'text/javascript']],
+  ['/browser.js', ['browser.js', 'text/javascript']],
   ['/lan.js', ['lan.js', 'text/javascript']],
   ['/nacl.min.js', ['nacl.min.js', 'text/javascript']],
   ['/lucide.min.js', ['lucide.min.js', 'text/javascript']]
@@ -157,6 +158,29 @@ const channel = socketServer(sock => {
 });
 channel.listen(socketPath);
 
+// The shared browser never passes through chat jobs, which are stored on the workstation.
+async function browse(name,{ip,lan,token,session,body},res) {
+  if (lan) return fail(res,403,'浏览器仅限 HTTPS。');
+  const {password,...rest} = body;
+  if (name==='open') {
+    if (!admitAttempt(ip,res)) return;
+    if (!await auth.verifyPassword(password)) return fail(res,403,'登录密码错误，请重新输入。');
+    if (sessions.get(token) !== session || session.expires <= Date.now()) return fail(res,401,'登录已过期。');
+    attempts.delete(ip);
+  }
+  if (!desktop) return fail(res,503,'本机连接器离线。');
+  const action='browser-'+name;
+  // One waiting frame request per login is enough.
+  if (name==='frame') for (const [key,task] of pending) {
+    if (task.action===action && task.session===token) cancel(key,'画面请求已更新。');
+  }
+  if (pending.size >= 16) return fail(res,429,'正在处理其他请求，请稍后重试。');
+  const key=randomBytes(16).toString('hex');
+  pending.set(key,{action,res,session:token,timeout:setTimeout(()=>cancel(key,'等待本机响应超时。'),60000)});
+  res.on('close',()=>cancel(key));
+  notify({key,action,scope:session.scope,body:rest});
+}
+
 let uploads = 0;
 async function handle(req,res) {
   res.setHeader('Cache-Control','no-store');
@@ -246,6 +270,8 @@ async function handle(req,res) {
       if (!lan) res.setHeader('Set-Cookie',loginCookie('',0));
       return json(res,200,{ok:true});
     }
+    const browsing=/^\/api\/browser\/(open|frame|input|close)$/.exec(path)?.[1];
+    if (browsing) return browse(browsing,{ip,lan,token,session,body},res);
   }
   const action = new Map([['POST /api/start','send'],['POST /api/steer','steer'],['GET /api/jobs','jobs'],['GET /api/job','job'],['POST /api/stop','stop'],
     ['GET /api/models','models'],['GET /api/commands','commands'],['GET /api/quota','quota'],['GET /api/list','list'],['GET /api/read','read'],['POST /api/send','send'],

@@ -1,3 +1,5 @@
+import { browserReady } from './browser.mjs';
+import { serverName, stdioServer } from './browser-tools.mjs';
 import { codexQuota, gatewayUsage } from './quota.mjs';
 import { codexCommands, slash } from './commands.mjs';
 import { codexOutputs } from './replies.mjs';
@@ -14,6 +16,13 @@ const args = [
 ];
 const readArgs = [...args, ...disabled.flatMap(feature => ['--disable', feature]), '-c', 'mcp_servers={}', '-c', 'mcp_servers.node_repl.enabled=false', '-c', 'web_search="disabled"', '--disable', 'shell_tool', '--disable', 'unified_exec'];
 const fullArgs = [...args, '-c', 'web_search="live"', '--enable', 'shell_tool', '--enable', 'unified_exec'];
+// The browser tools exist for this process only. The user's Codex configuration is not modified.
+function browserArgs() {
+  if (!browserReady()) return [];
+  const {command,args:entry} = stdioServer();
+  const key = 'mcp_servers.' + serverName + '.';
+  return ['-c',key+'command='+JSON.stringify(command),'-c',key+'args='+JSON.stringify(entry),'-c',key+'tool_timeout_sec=120'];
+}
 const filter = { currentAccountOnly: true, modelProviders: [], sourceKinds: ['cli', 'vscode', 'appServer'] };
 
 function executable() {
@@ -36,7 +45,7 @@ async function withServer(work, signal, full = false, plan = false) {
   signal?.throwIfAborted();
   const workspace = process.env.RELAY_WORKSPACE;
   if (!workspace || !isAbsolute(workspace)) throw new Error('请将 RELAY_WORKSPACE 设置为工作区绝对路径');
-  const child = spawn(executable(), full ? fullArgs : readArgs, {
+  const child = spawn(executable(), full ? [...fullArgs,...browserArgs()] : readArgs, {
     cwd: workspace, windowsHide: true, shell: false, stdio: ['pipe', 'pipe', 'ignore'],
   });
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });

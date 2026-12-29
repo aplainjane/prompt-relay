@@ -16,3 +16,4 @@ public/lucide.min.js
 public/nacl.min.js
 public/markdown-it.min.js
 prompt-relay.service
+/browser/

@@ -370,6 +370,7 @@ function lock(reason = '') {
   byId('quota-dialog').close();
   showQuota(null);
   if (typeof relayAccess !== 'undefined') relayAccess.lock();
+  if (typeof relayBrowser !== 'undefined') relayBrowser.lock();
   try { sessionStorage.removeItem('relay.client'); } catch {}
   restoringAccess=false;
   restoreAgain=false;

@@ -1,3 +1,5 @@
+import {browserReady} from './browser.mjs';
+import {serverName, stdioServer} from './browser-tools.mjs';
 import {agyQuota} from './quota.mjs';
 import {agyUsage,windowUsage} from './context.mjs';
 import {slash,agySkills} from './commands.mjs';
@@ -197,8 +199,8 @@ export function permissionOutcome(access,options) {
   const once=access==='full' && options?.find(option=>option.kind==='allow_once');
   return once?.optionId ? {outcome:'selected',optionId:once.optionId} : {outcome:'cancelled'};
 }
-// The print interface accepts text. ACP also accepts native image content blocks.
-async function sendImages({cwd,signal,model,session,text,images,onDelta,effort,events,access}) {
+// The print interface accepts text. ACP also accepts native image content blocks and MCP servers for one session.
+async function sendAcp({cwd,signal,model,session,text,images,onDelta,effort,events,access}) {
   const args = agyTools(access,true);
   const child = spawn(executable(),args,{cwd,windowsHide:true,signal});
   child.stderr.resume();
@@ -215,7 +217,7 @@ async function sendImages({cwd,signal,model,session,text,images,onDelta,effort,e
     while (true) {
       const {done,value} = await iterator.next();
       signal.throwIfAborted();
-      if (done) throw new Error('Antigravity 图片会话已断开。');
+      if (done) throw new Error('Antigravity 会话已断开。');
       let event;
       try { event = JSON.parse(value); } catch { continue; }
       if (event.method && event.id != null) {
@@ -236,13 +238,13 @@ async function sendImages({cwd,signal,model,session,text,images,onDelta,effort,e
         } else replyFiles([update.content],files);
       }
       if (event.id !== seq) continue;
-      if (event.error) throw new Error('Antigravity 图片请求失败，请检查模型和会话状态。');
+      if (event.error) throw new Error('Antigravity 请求失败，请检查模型和会话状态。');
       return event.result;
     }
   }
   try {
     await call('initialize',{protocolVersion:1,clientCapabilities:{}});
-    const options = {cwd,mcpServers:[]};
+    const options = {cwd,mcpServers:access==='full' && browserReady() ? [{name:serverName,...stdioServer(),env:[]}] : []};
     let sessionId;
     if (session?.kind === 'cli') {
       sessionId = session.key;
@@ -349,7 +351,7 @@ async function sendTurn(id,text,onDelta,signal,model,cwd,images,effort,events,ac
     }
   }
   signal.throwIfAborted();
-  if (images.length) return sendImages({cwd,signal,model,session,text,images,onDelta,effort,events,access});
+  if (images.length || (access==='full' && !command.name && browserReady())) return sendAcp({cwd,signal,model,session,text,images,onDelta,effort,events,access});
   const cli=spawn(binary,args,{cwd,shell:false,windowsHide:true,signal,stdio:['pipe','pipe','pipe']});
   let failed=false;
   cli.on('error',()=>{ failed=true; });

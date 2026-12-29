@@ -9,6 +9,8 @@ import { accessGuard } from './access.mjs';
 import { prepare, remember, restore } from './attachments.mjs';
 import { catalogModels, resolveModel } from './reasoning.mjs';
 import { catalog, selectDirectory } from './projects.mjs';
+import { browserReady, sharedBrowser } from './browser.mjs';
+import { listenMcp } from './browser-tools.mjs';
 import * as codex from './codex.mjs';
 import * as claude from './claude.mjs';
 import * as antigravity from './antigravity.mjs';
@@ -79,6 +81,7 @@ async function sessions(app) {
 
 async function respond(message, delta, signal) {
   const {app,action,text,access = 'read'} = message;
+  if (action?.startsWith('browser-')) return sharedBrowser().panel(message,signal);
   const client = apps.get(app);
   if (!client) throw new Error('客户端无效');
   if (action === 'ticket') return guard.ticket(message.scope,message.proof);
@@ -216,5 +219,6 @@ function connect() {
     setTimeout(connect,6000);
   });
 }
+if (browserReady()) listenMcp();
 listenLocal();
 connect();

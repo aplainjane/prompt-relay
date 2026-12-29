@@ -7,13 +7,15 @@
   "scripts": {
     "assets": "node assets.mjs",
     "start": "node server.mjs",
-    "desktop": "node desktop/bridge.mjs"
+    "desktop": "node desktop/bridge.mjs",
+    "browser:install": "node scripts/browser-install.mjs"
   },
   "dependencies": {
     "@napi-rs/canvas": "^0.1.97",
     "lucide": "0.468.0",
     "markdown-it": "^15.2.2",
     "pdfjs-dist": "^5.4.624",
+    "playwright-core": "1.66.1",
     "saxes": "^6.0.0",
     "smol-toml": "^1.9.1",
     "tweetnacl": "1.0.3",

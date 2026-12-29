@@ -11,6 +11,7 @@
   <script defer src="/nacl.min.js"></script>
   <script defer src="/lan.js"></script>
   <script defer src="/access.js"></script>
+  <script defer src="/browser.js"></script>
   <script defer src="/markdown-it.min.js"></script>
   <script defer src="/files.js"></script>
   <script defer src="/app.js"></script>
@@ -83,6 +84,7 @@
         <button id="recent" title="最近任务" aria-label="最近任务" aria-expanded="false" hidden>任务</button>
         <button id="quota" title="查看剩余额度" aria-label="查看剩余额度" aria-haspopup="dialog">额度</button>
         <button id="forward-chat" aria-label="转发当前会话" title="转发当前会话到其他客户端或会话" disabled><i data-lucide="forward"></i></button>
+        <button id="browser-toggle" aria-label="共用浏览器" title="共用浏览器" aria-controls="browser" aria-expanded="false" hidden><i data-lucide="globe"></i></button>
         <button id="refresh" aria-label="刷新会话" title="刷新会话"><i data-lucide="refresh-cw"></i></button>
         <button class="mobile" id="quick-new" aria-label="新会话" title="新会话"><i data-lucide="square-pen"></i></button>
       </header>
@@ -152,6 +154,53 @@
         </form>
       </div>
     </main>
+    <section id="browser" aria-label="共用浏览器" hidden>
+      <div class="browser-head">
+        <strong>浏览器</strong>
+        <div id="browser-control" role="group" aria-label="由谁操作">
+          <button id="browser-ai" type="button" aria-pressed="true">AI 操作</button>
+          <button id="browser-human" type="button" aria-pressed="false">我来操作</button>
+        </div>
+        <button id="browser-expand" type="button" aria-label="加宽" title="加宽" aria-pressed="false"><i data-lucide="maximize-2"></i></button>
+        <button id="browser-close" type="button" aria-label="关闭浏览器面板" title="关闭面板，交还给 AI"><i data-lucide="x"></i></button>
+      </div>
+      <form id="browser-auth" autocomplete="off">
+        <p>浏览器会保留你登录过的网站，请先验证工作台密码。</p>
+        <label for="browser-password">工作台登录密码</label>
+        <div class="field"><i data-lucide="key-round"></i>
+          <input id="browser-password" type="password" maxlength="256" autocomplete="current-password" required placeholder="再次输入登录密码"></div>
+        <button class="primary" id="browser-confirm">打开浏览器</button>
+        <div id="browser-auth-error" role="alert" hidden></div>
+      </form>
+      <div id="browser-body" hidden>
+        <div class="browser-row">
+          <select id="browser-tabs" aria-label="标签页"></select>
+          <button id="browser-add" type="button" aria-label="新标签页" title="新标签页"><i data-lucide="plus"></i></button>
+          <button id="browser-drop" type="button" aria-label="关闭标签页" title="关闭标签页"><i data-lucide="x"></i></button>
+        </div>
+        <form id="browser-nav" class="browser-row">
+          <button id="browser-back" type="button" aria-label="后退" title="后退"><i data-lucide="arrow-left"></i></button>
+          <button id="browser-forward" type="button" aria-label="前进" title="前进"><i data-lucide="arrow-right"></i></button>
+          <button id="browser-reload" type="button" aria-label="重新加载" title="重新加载"><i data-lucide="rotate-cw"></i></button>
+          <div class="field"><input id="browser-address" type="text" inputmode="url" aria-label="网址" placeholder="输入网址" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
+        </form>
+        <div id="browser-request" role="status" hidden></div>
+        <div id="browser-dialog" role="alertdialog" aria-labelledby="browser-dialog-text" hidden>
+          <span id="browser-dialog-text"></span>
+          <input id="browser-dialog-input" aria-label="回复网页" hidden>
+          <button id="browser-dismiss" type="button">取消</button>
+          <button id="browser-accept" type="button" class="primary">确定</button>
+        </div>
+        <div id="browser-stage">
+          <img id="browser-image" alt="网页画面" draggable="false" hidden>
+          <textarea id="browser-keys" aria-label="向网页输入" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
+        </div>
+        <div class="browser-row browser-foot">
+          <span id="browser-status" role="status"></span>
+          <button id="browser-keyboard" type="button" aria-label="打开键盘" title="打开键盘"><i data-lucide="keyboard"></i></button>
+        </div>
+      </div>
+    </section>
   </div>
   <dialog id="rename-dialog" aria-labelledby="rename-heading">
     <div class="side-head">

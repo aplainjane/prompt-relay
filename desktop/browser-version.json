@@ -1,0 +1,7 @@
+{
+  "version": "161.0.8219.4",
+  "url": "https://cdn.playwright.dev/chrome-for-testing-public/161.0.8219.4/win64/chrome-headless-shell-win64.zip",
+  "size": 145688335,
+  "sha256": "2a8b03eba5c794105abffad9547d80c92264b30057a6191925bfe45e582234f3",
+  "executable": "chrome-headless-shell-win64/chrome-headless-shell.exe"
+}
