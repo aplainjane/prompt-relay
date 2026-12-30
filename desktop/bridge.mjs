@@ -156,6 +156,7 @@ async function execute(message,delta,signal,events) {
     const page=await client.readPage(id,message.cursor,signal);
     const rows=restore(app,id,page.messages).filter(m=>['user','assistant'].includes(m.role))
       .map(m=>({role:m.role,text:display(m.text),files:m.files,steps:m.steps?.map(display)}));
+    if (!message.cursor) tasks.see(message);
     return {messages:tasks.annotate(message,rows),nextCursor:page.nextCursor,context:page.context};
   }
   if (typeof text !== 'string' || !text.trim() || text.length > 32000) throw new Error('消息格式或长度有误');

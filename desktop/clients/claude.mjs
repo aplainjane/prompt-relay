@@ -4,6 +4,8 @@ import { cageQuota } from './quota.mjs';
 import { claudeUsage } from './context.mjs';
 import { claudeCommands, slash } from './commands.mjs';
 import { replyFiles } from './replies.mjs';
+import { sendLimit } from '../files/attachments.mjs';
+import { fileSession, filesServer, sendTool } from '../files/send.mjs';
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -28,19 +30,12 @@ export function isCliEntry(value) {
 
 // Read the guest's transcripts by Claude UUID. The workbench's own record IDs
 // cannot be used with --resume, and Desktop may own several transcript segments.
-export async function inCage(isCliEntry) {
+export async function inCage(isCliEntry, sendTool) {
   const fs = require('node:fs');
   const path = require('node:path');
   const os = require('node:os');
   const { createInterface } = require('node:readline');
   const [mode, selected, id, cursor] = process.argv.slice(1);
-  const before=cursor ? Number(cursor) : Infinity;
-  const messages=[],seen=new Set();
-  let lastUsage;
-  let bytes=0,count=0;
-  function page() {
-    return {messages,nextCursor:count>messages.length ? String(count-messages.length) : null,lastUsage};
-  }
   const newTitle=mode==='rename' ? JSON.parse(fs.readFileSync(0,'utf8')).title : null;
   if (mode==='rename' && (!id || typeof newTitle!=='string' || !newTitle.trim() ||
       newTitle.length>100 || /[\x00-\x1f\x7f]/.test(newTitle))) throw new Error('Invalid rename');
@@ -68,68 +63,127 @@ export async function inCage(isCliEntry) {
       content.some(p => ['image','document'].includes(p.type) && p.source?.type === 'base64') ? '附件' : '');
   }
 
-  async function inspect(file, uuid, linked = false) {
-    let title = '';
-    let cwd;
+  // Finds the title and folder. A session started by another program is left out.
+  async function inspect(file, uuid) {
     const input = fs.createReadStream(file);
     const lines = createInterface({ input, crlfDelay: Infinity });
     try {
       for await (const line of lines) {
         let entry;
         try { entry = JSON.parse(line); } catch { continue; }
-        if (entry.sessionId !== uuid) continue;
-        if (mode==='read' && !cursor && uuid===id && !entry.parent_tool_use_id && !entry.isSidechain) {
-          if (entry.subtype==='compact_boundary') lastUsage=undefined;
-          if (entry.type==='assistant' && entry.message?.usage && !entry.isApiErrorMessage &&
-              entry.message.model!=='<synthetic>') {
-            lastUsage={model:entry.message.model,usage:entry.message.usage};
-          }
-        }
-        if (!linked && !title && entry.type === 'user' && !isCliEntry(entry.entrypoint)) return;
+        if (entry.sessionId !== uuid || entry.type !== 'user') continue;
+        if (!isCliEntry(entry.entrypoint)) return;
         const text = textOf(entry);
-        if (!text) continue;
-        if (mode==='read' && entry.uuid) {
-          if (seen.has(entry.uuid)) continue;
-          seen.add(entry.uuid);
-        }
-        if (!title && entry.type === 'user') {
-          title = text.replace(/\s+/g, ' ').slice(0, 90);
-          cwd = entry.cwd;
-          if (mode !== 'read') break;
-        }
-        const message = { role: entry.type, text: text.slice(0, 160000) };
-        if (entry.type === 'user' && Array.isArray(entry.message.content) && !text.includes('[Relay files ')) {
-          const images = [];
-          let remaining = 8 * 1024 * 1024;
-          for (const part of entry.message.content) {
-            const src = part.source;
-            if (part.type !== 'image' || src?.type !== 'base64' || typeof src.data !== 'string' ||
-                src.data.length > remaining || !/^image\/(png|jpeg|webp)$/.test(src.media_type)) continue;
-            images.push({ name:'image-' + (images.length + 1) + '.' + src.media_type.slice(6), type:src.media_type, data:src.data });
-            remaining -= src.data.length;
-          }
-          if (images.length) message.files = images;
-        }
-        if (entry.type === 'assistant' && Array.isArray(entry.message.content)) {
-          message.blocks = entry.message.content.filter(p => ['image','document'].includes(p.type) && p.source?.type === 'base64');
-        }
-        if (Buffer.byteLength(JSON.stringify(message))>9900000) {
-          delete message.blocks;
-          delete message.files;
-        }
-        messages.push(message);
-        count++;
-        bytes += Buffer.byteLength(JSON.stringify(message)) + 1;
-        while (messages.length > 500 || bytes > 10000000) {
-          bytes -= Buffer.byteLength(JSON.stringify(messages.shift())) + 1;
-        }
-        if (count>=before) break;
+        if (text) return { title: text.replace(/\s+/g, ' ').slice(0, 90), cwd: entry.cwd };
       }
     } finally {
       lines.close();
       input.destroy();
     }
-    if (title) return { title, cwd, messages };
+  }
+
+  // Transcripts can reach hundreds of megabytes, so pages are read from the end.
+  function* linesBefore(fd, end) {
+    const block = 1024 * 1024;
+    let rest = [];
+    while (end > 0) {
+      const start = Math.max(0, end - block);
+      const chunk = Buffer.alloc(end - start);
+      let tail = fs.readSync(fd, chunk, 0, chunk.length, start);
+      while (tail > 0) {
+        const newline = chunk.lastIndexOf(10, tail - 1);
+        if (newline < 0) break;
+        yield { start: start + newline + 1, line: Buffer.concat([chunk.subarray(newline + 1, tail), ...rest]).toString() };
+        rest = [];
+        tail = newline;
+      }
+      if (tail > 0) rest.unshift(chunk.subarray(0, tail));
+      end = start;
+    }
+    if (rest.length) yield { start: 0, line: Buffer.concat(rest).toString() };
+  }
+
+  function messageOf(entry, text) {
+    const message = { role: entry.type, text: text.slice(0, 160000) };
+    if (entry.type === 'user' && Array.isArray(entry.message.content) && !text.includes('[Relay files ')) {
+      const images = [];
+      let remaining = 8 * 1024 * 1024;
+      for (const part of entry.message.content) {
+        const src = part.source;
+        if (part.type !== 'image' || src?.type !== 'base64' || typeof src.data !== 'string' ||
+            src.data.length > remaining || !/^image\/(png|jpeg|webp)$/.test(src.media_type)) continue;
+        images.push({ name:'image-' + (images.length + 1) + '.' + src.media_type.slice(6), type:src.media_type, data:src.data });
+        remaining -= src.data.length;
+      }
+      if (images.length) message.files = images;
+    }
+    if (entry.type === 'assistant' && Array.isArray(entry.message.content)) {
+      message.blocks = entry.message.content.filter(p => ['image','document'].includes(p.type) && p.source?.type === 'base64');
+    }
+    if (Buffer.byteLength(JSON.stringify(message))>9900000) {
+      delete message.blocks;
+      delete message.files;
+    }
+    return message;
+  }
+
+  // segments are the transcript files of one session, oldest first. The cursor is a segment and a byte offset.
+  function readBack(segments) {
+    const messages = [];
+    const [from, offset] = cursor ? cursor.split('.').map(Number) : [segments.length - 1];
+    if (!segments[from]) throw new Error('Invalid cursor');
+    let bytes = 0, position, lastUsage, usageDone = Boolean(cursor);
+    // Files sent with the workbench tool belong to the reply that follows the call,
+    // or to the one before it if the turn ended there.
+    const results = new Map();
+    let unplaced = [];
+    // Pages begin with a question so that a turn is not split, unless the turn is very long.
+    const full = () => messages.length >= 40 || (messages.length >= 10 && messages[0].role === 'user');
+    for (let segment = from; segment >= 0; segment--) {
+      const { file, uuid } = segments[segment];
+      const fd = fs.openSync(file, 'r');
+      try {
+        const size = fs.fstatSync(fd).size;
+        for (const { start, line } of linesBefore(fd, segment === from && cursor ? Math.min(offset, size) : size)) {
+          let entry;
+          try { entry = JSON.parse(line); } catch { continue; }
+          if (entry.sessionId !== uuid || entry.isSidechain || entry.parent_tool_use_id) continue;
+          if (!usageDone && uuid === id) {
+            if (entry.subtype === 'compact_boundary') usageDone = true;
+            else if (entry.type === 'assistant' && entry.message?.usage && !entry.isApiErrorMessage &&
+                entry.message.model !== '<synthetic>') {
+              lastUsage = { model:entry.message.model, usage:entry.message.usage };
+              usageDone = true;
+            }
+          }
+          if (!full() && Array.isArray(entry.message?.content)) {
+            for (const part of [...entry.message.content].reverse()) {
+              if (entry.type === 'user' && part.type === 'tool_result' && !part.is_error) {
+                const body = Array.isArray(part.content) ? part.content.map(p => p.text || '').join('\n') : String(part.content || '');
+                const key = /\n\[Relay files ([a-f0-9]{32})\]\s*$/.exec(body)?.[1];
+                if (key) results.set(part.tool_use_id, { key, reply:messages[0]?.role === 'assistant' && messages[0] });
+              }
+              if (entry.type !== 'assistant' || part.type !== 'tool_use' || part.name !== sendTool || !results.has(part.id)) continue;
+              const { key, reply } = results.get(part.id);
+              if (reply) reply.sent = [key, ...(reply.sent || [])];
+              else unplaced.unshift(key);
+            }
+          }
+          const text = textOf(entry);
+          if (!text) continue;
+          const message = messageOf(entry, text);
+          bytes += Buffer.byteLength(JSON.stringify(message)) + 1;
+          if (messages.length && (full() || bytes > 10000000)) return { messages, nextCursor:position, lastUsage };
+          if (unplaced.length && message.role === 'assistant') {
+            message.sent = unplaced;
+            unplaced = [];
+          }
+          messages.unshift(message);
+          position = segment + '.' + start;
+        }
+      } finally { fs.closeSync(fd); }
+    }
+    return { messages, nextCursor:null, lastUsage };
   }
 
   // Cage exposes shared Windows folders as Linux SSHFS mounts. A stale transcript
@@ -271,11 +325,7 @@ export async function inCage(isCliEntry) {
       return;
     }
     if (mode === 'read') {
-      for (const ref of matching) {
-        await inspect(files.get(ref).file,ref,true);
-        if (count>=before) break;
-      }
-      console.log(JSON.stringify(page()));
+      console.log(JSON.stringify(readBack(matching.map(ref=>({file:files.get(ref).file,uuid:ref})))));
       return;
     }
     const title = typeof meta.title === 'string' && meta.title.trim() || '未命名对话';
@@ -301,7 +351,7 @@ export async function inCage(isCliEntry) {
       return;
     }
     if (mode === 'read') {
-      console.log(JSON.stringify(page()));
+      console.log(JSON.stringify(readBack([{file:record.file,uuid}])));
       return;
     }
     const matched = item.cwd?.replace(/[^a-zA-Z0-9]/g, '-') === record.project;
@@ -323,7 +373,7 @@ export async function inCage(isCliEntry) {
   console.log(JSON.stringify({ summaries, directories: [...directories] }));
 }
 
-const guestProgram = '(' + inCage.toString() + ')(' + isCliEntry.toString() + ').catch(() => { process.exitCode = 1; })';
+const guestProgram = '(' + inCage.toString() + ')(' + isCliEntry.toString() + ',' + JSON.stringify(sendTool) + ').catch(() => { process.exitCode = 1; })';
 
 function executable() {
   const file = process.env.CAGE_EXE;
@@ -331,9 +381,9 @@ function executable() {
   return file;
 }
 
-async function query(args, signal, input) {
+async function query(args, signal, input, options) {
   const command = execute(executable(), args, {
-    windowsHide: true, timeout: 30000, signal, maxBuffer: 12 * 1024 * 1024,
+    windowsHide: true, timeout: 30000, signal, maxBuffer: 12 * 1024 * 1024, ...options,
   });
   if (input) {
     command.child.stdin.on('error',()=>{});
@@ -344,11 +394,20 @@ async function query(args, signal, input) {
   return JSON.parse(stdout.slice(stdout.indexOf('{')));
 }
 
+// Opening a session follows the list, which has just looked up the signed-in account.
+let known = {};
+async function recentProfile(signal) {
+  return known.until > Date.now() ? known.directory : profile(signal);
+}
 async function profile(signal) {
+  known = {};
   try {
     const auth = await query(['claude', 'auth', 'status', '--json'], signal);
     if (auth.loggedIn === true && typeof auth.projectsDirectory === 'string' &&
-        auth.projectsDirectory.startsWith('/')) return auth.projectsDirectory;
+        auth.projectsDirectory.startsWith('/')) {
+      known = {directory:auth.projectsDirectory,until:Date.now() + 120000};
+      return auth.projectsDirectory;
+    }
   } catch {
     signal?.throwIfAborted();
   }
@@ -363,6 +422,14 @@ async function guest(mode, id, directory, signal, cursor) {
     signal?.throwIfAborted();
     throw new Error('无法读取 Cage 虚拟机中的会话，请检查环境是否已启动。');
   }
+}
+
+// Reads one file that exists only inside the virtual machine, for example under /tmp.
+const fileProgram = 'const fs=require("node:fs");const [file,max]=process.argv.slice(1);let out={};'+
+  'try{const s=fs.statSync(file);if(s.isFile())out={bytes:s.size,data:s.size>max?"":fs.readFileSync(file).toString("base64")}}catch{}'+
+  'console.log(JSON.stringify(out))';
+function guestFile(path,signal) {
+  return query(['run','node','-e',fileProgram,path,String(sendLimit)],signal,undefined,{timeout:60000,maxBuffer:sendLimit * 1.5});
 }
 
 // A project launch can automatically share its cwd. Accept only an existing
@@ -428,8 +495,8 @@ export async function read(id) {
 }
 export async function readPage(id,cursor,signal) {
   if (!id) throw new Error('请选择 Claude Cage 会话');
-  if (cursor && !/^[1-9]\d{0,11}$/.test(cursor)) throw new Error('历史分页参数有误。');
-  const { messages,nextCursor,lastUsage } = await guest('read', id, await profile(signal),signal,cursor);
+  if (cursor && !/^\d{1,4}\.\d{1,15}$/.test(cursor)) throw new Error('历史分页参数有误。');
+  const { messages,nextCursor,lastUsage } = await guest('read', id, await recentProfile(signal),signal,cursor);
   if (!Array.isArray(messages)) throw new Error('Claude Cage 会话不可用');
   return {messages:messages.map(({blocks,...row}) => blocks?.length ? {...row, files:replyFiles(blocks)} : row),nextCursor,
     context:claudeUsage(lastUsage?.usage,modelWindows.get(lastUsage?.model))};
@@ -553,9 +620,10 @@ export async function send(id, text, onDelta, signal, model = 'default', cwd, fo
   if (model !== 'default') args.push('--model', model);
   if (effort) args.push('--effort', effort);
   args.push('--append-system-prompt',followUps,'--input-format','stream-json','--replay-user-messages');
-  // Claude runs inside the Cage VM. Its browser calls travel over this process, not over a network port.
+  // Claude runs inside the Cage VM. Its browser and file calls travel over this process, not over a network port.
   const browsing=access==='full' && browserReady();
-  if (browsing) args.push('--mcp-config',JSON.stringify({mcpServers:{[serverName]:{type:'sdk',name:serverName}}}));
+  const servers=access==='full' ? [filesServer,...(browsing ? [serverName] : [])] : [];
+  if (servers.length) args.push('--mcp-config',JSON.stringify({mcpServers:Object.fromEntries(servers.map(name=>[name,{type:'sdk',name}]))}));
   const timeout = AbortSignal.timeout(7200000);
   events?.thread(expected);
   events?.stage('正在连接 Claude Code');
@@ -598,16 +666,18 @@ export async function send(id, text, onDelta, signal, model = 'default', cwd, fo
   }
   const ended=new AbortController();
   child.once('close',()=>ended.abort());
-  const serve=mcpSession(undefined,ended.signal);
-  async function serveBrowser({request_id,request}) {
-    if (!browsing || request?.subtype!=='mcp_message' || request.server_name!==serverName) return;
+  const files = [];
+  const handlers=new Map([[serverName,mcpSession(undefined,ended.signal)],
+    [filesServer,fileSession(expected,files,path=>guestFile(path,ended.signal))]]);
+  async function serveTools({request_id,request}) {
+    if (request?.subtype!=='mcp_message' || !servers.includes(request.server_name)) return;
+    const serve=handlers.get(request.server_name);
     // Notifications also need an acknowledgement on this transport.
     const answer=await serve(request.message) ?? {jsonrpc:'2.0',result:{},id:0};
     if (child.stdin.writable) child.stdin.write(JSON.stringify({type:'control_response',
       response:{subtype:'success',request_id,response:{mcp_response:answer}}})+'\n');
   }
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
-  const files = [];
   let streamed = '';
   let result;
   let lastMessage;
@@ -620,7 +690,7 @@ export async function send(id, text, onDelta, signal, model = 'default', cwd, fo
       if (!line.startsWith('{')) continue;
       let event;
       try { event = JSON.parse(line); } catch { continue; }
-      if (event.type==='control_request') { serveBrowser(event); continue; }
+      if (event.type==='control_request') { serveTools(event); continue; }
       if (event.parent_tool_use_id || event.session_id !== expected) continue;
       if (event.type==='user' && event.isReplay && pending.has(event.uuid)) {
         pending.get(event.uuid).resolve();

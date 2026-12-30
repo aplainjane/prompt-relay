@@ -74,12 +74,14 @@ test('Cage resolves the exact CLI transcript or Desktop metadata without changin
   const prior=randomUUID();
   fs.writeFileSync(metadata,JSON.stringify({...info,priorCliSessionIds:[prior]}));
   fs.writeFileSync(file(prior),Array.from({length:501},(_,i)=>original(prior).replace('original','old-'+i)).join('\n'));
-  const page=await run(desktop,null,'read');
-  assert.equal(page.messages.length,500);
-  assert.equal(page.messages.at(-1).text,'original');
-  assert.equal(page.nextCursor,'2');
-  const older=await run(desktop,null,'read',false,page.nextCursor);
-  assert.equal(older.messages[0].text,'old-0');
-  assert.equal(older.messages[1].text,'old-1');
-  assert.equal(older.nextCursor,null);
+  const pages=[];
+  let cursor;
+  do {
+    const page=await run(desktop,null,'read',false,cursor);
+    pages.unshift(page.messages.map(m=>m.text));
+    cursor=page.nextCursor;
+  } while (cursor);
+  assert.equal(pages.at(-1).length,10);
+  assert.equal(pages.at(-1).at(-1),'original');
+  assert.deepEqual(pages.flat(),[...Array.from({length:501},(_,i)=>'old-'+i),'original']);
 });

@@ -1149,6 +1149,7 @@ async function earlierPage() {
   if (pageRequest || !historyCursor || !id) return;
   const epoch=readEpoch, cursor=historyCursor, key=draftKey();
   const requestId=pageRequest={};
+  let loaded=false;
   olderButton.disabled=true;
   olderButton.textContent='正在加载…';
   try {
@@ -1160,6 +1161,7 @@ async function earlierPage() {
     if (stream) { stream.base=historyRows; stream.cursor=historyCursor; }
     else rememberRows(key,historyRows);
     olderMessages();
+    loaded=true;
   } catch (error) {
     if (epoch===readEpoch) toast(error.message);
   } finally {
@@ -1167,10 +1169,27 @@ async function earlierPage() {
       pageRequest=null;
       olderButton.disabled=false;
       olderButton.textContent='加载更早的消息';
+      if (loaded) fillHistory();
     }
   }
 }
 olderButton.onclick=()=>firstRow ? olderMessages() : earlierPage();
+// A page that is too short to scroll could never reach the older messages.
+function fillHistory() {
+  if (!olderButton.hidden && !pageRequest && chat.clientHeight && chat.scrollHeight<=chat.clientHeight+80) olderButton.onclick();
+}
+// Reads the latest page, and older ones while they still start in the middle of the current turn.
+async function readTurn(key,thread,supplements=[]) {
+  const page=await request('read?'+new URLSearchParams({app:key,id:thread}));
+  for (let n=0;n<5 && page.nextCursor;n++) {
+    const first=page.messages[0];
+    if (first?.role==='user' && !supplements.includes(first.text)) break;
+    const older=await request('read?'+new URLSearchParams({app:key,id:thread,cursor:page.nextCursor}));
+    page.messages=[...older.messages,...page.messages];
+    page.nextCursor=older.nextCursor;
+  }
+  return page;
+}
 
 function nearBottom() {
   return chat.scrollHeight - chat.scrollTop - chat.clientHeight < 75;
@@ -1214,7 +1233,6 @@ function clearDrafts() {
   try {
     sessionStorage.removeItem('relay.composer');
     sessionStorage.removeItem('relay.lastJob');
-    sessionStorage.removeItem('relay.seenJobs');
     for (const key of Object.keys(sessionStorage)) if (key.startsWith(draftPrefix)) sessionStorage.removeItem(key);
   } catch {}
 }
@@ -1367,12 +1385,14 @@ async function selectChat(key, row = null, extra = '', files = [], task = null) 
     showContext(data.context);
     rememberRows(draft,data.messages,data.nextCursor || null);
     if (!stored || nearBottom()) paintHistory(data.messages,data.nextCursor);
+    for (const j of jobs.values()) if (j.app===app && j.state!=='running' && (j.thread || j.id)===id) j.seen=true;
+    renderTasks();
   } catch(error) {
     if (epoch!==readEpoch || stream) return;
     if (!stored) box.replaceChildren(node('div','hint','读取失败，请刷新会话'));
     setMessage('warning',error.message);
   } finally {
-    if (epoch===readEpoch) { reading=false; updateControls(); }
+    if (epoch===readEpoch) { reading=false; updateControls(); fillHistory(); }
   }
 }
 
@@ -1403,13 +1423,27 @@ function transcript(limit) {
   return { text: parts.reverse().join('\n\n'), range, files };
 }
 
+// Only the latest messages are loaded at first. Forwarding needs as many as fit.
+let gathering = null;
+async function gather() {
+  const epoch = readEpoch;
+  setMessage('transfer-range', '正在读取更早的消息…');
+  while (dialog.open && epoch === readEpoch && historyCursor && !pageRequest &&
+      historyRows.reduce((n, row) => n + row.text.length, 0) < maxLength) {
+    const cursor = historyCursor;
+    await earlierPage();
+    if (cursor === historyCursor) break;
+  }
+  if (dialog.open && epoch === readEpoch) setMessage('transfer-range', transcript(maxLength).range);
+}
 function transfer(text, files = []) {
   forwardedFiles = files;
   forwarded = text;
   const wholeChat = text === null;
   byId('transfer-title').textContent = wholeChat ? '转发当前会话到' : '转发到';
-  setMessage('transfer-range', wholeChat ? transcript(maxLength).range : '');
+  setMessage('transfer-range', '');
   dialog.showModal();
+  gathering = wholeChat ? gather() : null;
   chooseDestination(app);
 }
 async function chooseDestination(key) {
@@ -1429,7 +1463,11 @@ async function chooseDestination(key) {
   }
 }
 
-function forwardTo(row) {
+async function forwardTo(row) {
+  if (gathering) {
+    await gathering;
+    if (!dialog.open) return;
+  }
   const dir=projectChoices.get(destination) || cache.get('list?app='+destination)?.data.projects?.find(p=>p.default)?.id;
   const key = row ? threadKey(destination,row.id) : newKey(destination,dir);
   let payload = { text: forwarded, files: forwardedFiles };
@@ -1470,9 +1508,17 @@ byId('recent').onclick=()=>{
 function renderTasks() {
   const bar=byId('tasks');
   byId('recent').hidden=!jobs.size;
+  const threads=new Set();
+  let finished=0;
+  // One entry per conversation, and only the latest finished ones.
   const visible=[...jobs.values()].filter(j=>j.state==='running' || showRecent || !j.seen)
-    .sort((a,b)=>Number(b.state==='running')-Number(a.state==='running') || b.started-a.started);
-  const signature=JSON.stringify([showRecent,visible.map(j=>[j.job,j.state,j===stream])]);
+    .sort((a,b)=>Number(b.state==='running')-Number(a.state==='running') || b.started-a.started)
+    .filter(j=>{
+      const key=j.app+':'+(j.thread || j.id || j.job);
+      if (j.state==='running') return threads.add(key);
+      return !threads.has(key) && threads.add(key) && ++finished<=8;
+    });
+  const signature=JSON.stringify([showRecent,visible.map(j=>[j.job,j.state,j.seen,j===stream])]);
   if (signature===bar.dataset.signature) return;
   bar.dataset.signature=signature;
   bar.hidden=!visible.length || (!showRecent && visible.length===1 && visible[0]===stream);
@@ -1485,6 +1531,20 @@ function renderTasks() {
     button.onclick=()=>openJob(j);
     bar.append(button);
   }
+  if (visible.some(j=>j.state!=='running' && !j.seen && j!==stream)) {
+    const clear=node('button','task-clear','全部清除');
+    clear.onclick=clearTasks;
+    bar.append(clear);
+  }
+}
+async function clearTasks() {
+  const done=[...jobs.values()].filter(j=>j.state!=='running' && !j.seen && j!==stream);
+  for (const j of done) j.seen=true;
+  showRecent=false;
+  byId('recent').setAttribute('aria-expanded','false');
+  renderTasks();
+  // Asking with the current version marks the task as seen without fetching its result.
+  for (const j of done) if (!j.local) await request('job?job='+j.job+'&v='+j.version).catch(()=>{});
 }
 
 // Progress stays with its turn. Only the newest steps are visible while streaming.
@@ -1578,14 +1638,12 @@ async function syncTasks(restore=false) {
     applyPreferences(data.preferences);
     if (typeof relayBrowser!=='undefined') relayBrowser.follow(data.browser);
     const found=new Set();
-    let seen=[];
-    try { seen=JSON.parse(sessionStorage.getItem('relay.seenJobs') || '[]'); } catch {}
     let refresh=false, changedList=false;
     for (const info of data.jobs) {
       found.add(info.job);
       let j=jobs.get(info.job);
       if (!j) {
-        j={...info,seen:info.state!=='running' && seen.includes(info.job)};
+        j={...info};
         jobs.set(j.job,j);
         refresh=true;
         if (!restore && j.app===app) changedList=true;
@@ -1601,7 +1659,9 @@ async function syncTasks(restore=false) {
         }
         if (info.thread && !j.thread && info.app===app) changedList=true;
         const changed=j.steerable!==info.steerable;
-        Object.assign(j,info);
+        if (info.seen) refresh=true;
+        // The open task is only done with once this page has painted its result.
+        Object.assign(j,info,j===stream && {seen:false});
         if (j===stream && changed) updateControls();
       }
       if (j!==stream && j.state!=='running' && (j.thread || j.id)) {
@@ -1640,7 +1700,7 @@ async function hydrateJob(j) {
   const epoch=readEpoch;
   j.hydrating=true;
   try {
-    const page=await request('read?'+new URLSearchParams({app:j.app,id:thread}));
+    const page=await readTurn(j.app,thread,j.supplements);
     if (epoch!==readEpoch || stream!==j || j.base) return;
     const rows=page.messages;
     const index=rows.findLastIndex(r=>r.role==='user' && r.text.trim()===j.input.text.trim());
@@ -1655,6 +1715,7 @@ async function hydrateJob(j) {
     paintHistory(j.base,j.cursor);
     mountJob(j);
     if (!follow) chat.scrollTop=position+chat.scrollHeight-height;
+    fillHistory();
   } catch {
     if (epoch===readEpoch && j===stream) setMessage('warning','暂时无法读取之前的消息，任务仍在运行。');
   } finally { j.hydrating=false; }
@@ -1666,7 +1727,7 @@ async function pollJob(j) {
   j.polling=true;
   try {
     const path='job?job='+j.job+'&v='+(j.painted ?? -1)+(j.input?'':'&input=1');
-    const data=await request(path,undefined,AbortSignal.timeout?.(30000));
+    const data=await request(path,undefined,AbortSignal.timeout?.(j.patience || 30000));
     if (generation!==token || stream!==j || (j.delivering && data.state!=='running')) return;
     if (typeof relayBrowser!=='undefined') relayBrowser.follow(data.browser);
     if (data.unchanged) {
@@ -1697,6 +1758,8 @@ async function pollJob(j) {
     else failJob(j,data);
   } catch(error) {
     if (token!==generation || j!==stream) return;
+    // The reply started to arrive but was cut off, so a large file needs longer on this connection.
+    if (error.status===200) j.patience=180000;
     if (error.status===502 && online && error.message.includes('任务记录')) failJob(j,error);
     else if (!online) connectionStep('连接中断，正在重连…');
   } finally { j.polling=false; }
@@ -1706,7 +1769,6 @@ function releaseJob(j) {
   stream=null;
   renderModels(availableModels);
   j.seen=true;
-  try { sessionStorage.setItem('relay.seenJobs',JSON.stringify([...jobs.values()].filter(t=>t.seen).map(t=>t.job).slice(-32))); } catch {}
   j.base=j.input=j.result=j.partial=j.supplements=j.historyChecked=j.painted=undefined;
   cache.delete('list?app='+app);
   renderTasks();
@@ -1734,11 +1796,11 @@ function finishJob(j,reply,follow) {
   bindDraft(draftKey());
   const needsHistory=!j.base && !!id;
   const epoch=readEpoch;
-  const shown=historyRows;
+  const shown=historyRows, supplements=j.supplements;
   releaseJob(j);
   if (needsHistory) {
     // Some CLIs flush their transcript after the final event. Preserve the actual reply.
-    request('read?'+new URLSearchParams({app,id})).then(({messages,nextCursor,context})=>{
+    readTurn(app,id,supplements).then(({messages,nextCursor,context})=>{
       if (epoch!==readEpoch || stream || shown!==historyRows) return;
       const existing=messages.findLastIndex(m=>m.role==='assistant' && m.text.trim()===final.text.trim());
       let merged;

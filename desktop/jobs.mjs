@@ -8,7 +8,7 @@ export function jobStore(directory) {
   const summary = j => ({job:j.job,app:j.app,id:j.id,thread:j.thread,projectId:j.projectId,
     model:j.model,effort:j.effort,context:j.context,
     access:j.access,steerable:Boolean(j.receive && !j.ctrl.signal.aborted && j.state==='running'),
-    title:j.text.slice(0,60),started:j.started,state:j.state,version:j.version,stage:j.steps.at(-1)});
+    title:j.text.slice(0,60),seen:Boolean(j.seen),started:j.started,state:j.state,version:j.version,stage:j.steps.at(-1)});
   function prune() {
     let size = 0, count = 0;
     for (const j of [...jobs.values()].reverse()) {
@@ -38,11 +38,11 @@ export function jobStore(directory) {
       prune();
     } catch { console.warn('最近任务缓存不可用。'); }
   }
-  function save(j) {
+  function save(j,flag='wx') {
     if (!directory || j.state!=='done') return;
     const data={...summary(j),owner:j.owner,finished:j.finished,text:j.text,steps:j.steps,supplements:j.supplements,
       result:{id:j.thread,text:j.result.text},partial:''};
-    try { writeFileSync(join(directory,j.job+'.json'),JSON.stringify(data),{flag:'wx',mode:0o600}); }
+    try { writeFileSync(join(directory,j.job+'.json'),JSON.stringify(data),{flag,mode:0o600}); }
     catch { console.warn('无法保存最近任务。'); }
   }
   function annotate({owner,app,id},messages) {
@@ -59,6 +59,14 @@ export function jobStore(directory) {
       }
     }
     return messages;
+  }
+  // Every page and device leaves out a finished task once one of them has shown its result.
+  function see({owner,app,id}) {
+    for (const j of jobs.values()) {
+      if (j.owner!==owner || j.app!==app || j.state==='running' || j.seen || (j.thread || j.id)!==id) continue;
+      j.seen=true;
+      save(j,'w');
+    }
   }
   function running(app,id) {
     return Boolean(id) && [...jobs.values()].some(j=>j.state==='running' && j.app===app && (j.id===id || j.thread===id));
@@ -137,9 +145,14 @@ export function jobStore(directory) {
       if (j.state==='running') j.ctrl.abort();
       return {ok:true};
     }
-    if (version===j.version && j.state==='running' && !includeInput) return {unchanged:true};
+    if (j.state!=='running' && !j.seen) {
+      j.seen=true;
+      save(j,'w');
+      see({owner,app:j.app,id:j.thread || j.id});
+    }
+    if (version===j.version && !includeInput) return {unchanged:true};
     return {...summary(j),partial:j.partial,steps:j.steps,supplements:j.supplements,result:j.result,error:j.error,code:j.code,
       ...(includeInput && {input:{text:j.text,files:j.files}})};
   }
-  return {start,query,steer,prune,running,annotate};
+  return {start,query,steer,prune,running,annotate,see};
 }

@@ -209,7 +209,7 @@ export async function readPage(id,cursor,signal) {
   return withServer(async call => {
     const thread = await checkThread(call, id);
     const { data,nextCursor } = await call('thread/turns/list', {
-      threadId: id, sortDirection: 'desc', limit: 50, itemsView: 'full',cursor:cursor || undefined,
+      threadId: id, sortDirection: 'desc', limit: 5, itemsView: 'full',cursor:cursor || undefined,
     });
     const messages = [];
     let imageBudget = 8 * 1024 * 1024;

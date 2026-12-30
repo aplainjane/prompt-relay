@@ -174,22 +174,28 @@ async function where(browser) {
 }
 
 // Minimal MCP server. The same handler serves the stdio bridge and Claude Code's in-process transport.
-export async function handleMcp(message, browser = sharedBrowser(), signal) {
+export function handleMcp(message, browser, signal) {
+  return mcpReply(message,{name:serverName,tools,
+    instructions:'A real browser on the workstation, shared with the user through the workbench. Never ask for passwords in chat.',
+    call:(name,args)=>callTool(browser || sharedBrowser(),name,args,signal),
+  });
+}
+
+export async function mcpReply(message, {name,tools,instructions,call}) {
   const {id,method,params} = message || {};
   if (id == null || typeof method !== 'string') return;
   const reply = result => ({jsonrpc:'2.0',id,result});
   if (method === 'initialize') return reply({
     protocolVersion:typeof params?.protocolVersion === 'string' ? params.protocolVersion : '2025-06-18',
-    capabilities:{tools:{}},serverInfo:{name:serverName,version:'1.0.0'},
-    instructions:'A real browser on the workstation, shared with the user through the workbench. Never ask for passwords in chat.',
+    capabilities:{tools:{}},serverInfo:{name,version:'1.0.0'},instructions,
   });
   if (method === 'ping') return reply({});
   if (method === 'tools/list') return reply({tools});
   if (method !== 'tools/call') return {jsonrpc:'2.0',id,error:{code:-32601,message:'Method not found'}};
-  try { return reply(await callTool(browser,params?.name,params?.arguments,signal)); }
+  try { return reply(await call(params?.name,params?.arguments)); }
   catch (error) {
     // Playwright appends a call log that can repeat page content and typed text.
-    const reason = String(error?.message || 'Browser action failed.').split(/\n|Call log:/)[0].slice(0,300);
+    const reason = String(error?.message || 'The tool failed.').split(/\n|Call log:/)[0].slice(0,300);
     return reply({...text(reason),isError:true});
   }
 }

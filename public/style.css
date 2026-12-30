@@ -178,6 +178,7 @@ header h1 { font-weight: 500; font-size: 14px; flex: 1; }
 #recent { color: var(--accent); font-size: 12px; white-space: nowrap; }
 #recent[aria-expanded=true] { background: var(--soft); }
 .task { background: var(--wash); border: 1px solid transparent; font-size: 12px; gap: 7px; padding: 6px 10px; }
+.task-clear { position: sticky; right: 0; flex: none; background: #fff; color: var(--accent); font-size: 12px; padding: 6px 10px; white-space: nowrap; box-shadow: -8px 0 8px #fff; }
 .task[aria-current=true] { background: var(--soft); color: var(--accent); }
 .task span { max-width: min(26vw, 165px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task small { color: var(--accent); font-size: 11px; }

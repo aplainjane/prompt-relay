@@ -6,6 +6,8 @@ import { documentText } from './documents.mjs';
 
 const directory = join(process.env.LOCALAPPDATA || homedir(), 'PromptRelay', 'attachments');
 const limit = 6 * 1024 * 1024;
+// Files an assistant sends never become model input, so they can be larger than uploads.
+export const sendLimit = 20 * 1024 * 1024;
 const marker = /\n\n\[Relay files ([a-f0-9]{32})\]/;
 
 export function imageType(bytes) {
@@ -74,20 +76,33 @@ export function remember(app, id, prepared, folder = directory) {
 }
 
 export function restore(app, id, messages, folder = directory) {
-  let budget = limit * 2;
+  const budgets = {user:limit * 2,assistant:sendLimit * 1.5};
+  function load(key,role) {
+    if (!/^[a-f0-9]{32}$/.test(key)) throw new Error();
+    const file = join(folder, key + '.json');
+    if (statSync(file).size > budgets[role]) throw new Error();
+    const saved = JSON.parse(readFileSync(file, 'utf8'));
+    if (saved.app !== app || saved.id !== id) throw new Error();
+    budgets[role] -= saved.files.reduce((n, f) => n + f.data.length, 0);
+    return saved.files;
+  }
   for (let i = messages.length - 1; i >= 0; i--) {
     const row = messages[i];
+    if (row.role === 'assistant') {
+      const keys = row.sent || [];
+      delete row.sent;
+      for (const key of keys) {
+        try { row.files = [...(row.files || []), ...load(key,row.role)]; }
+        catch { row.text += '\n[部分附件未加载]'; }
+      }
+      continue;
+    }
     if (row.role !== 'user') continue;
     const match = marker.exec(row.text);
     if (!match) continue;
     row.text = row.text.slice(0, match.index);
     try {
-      const file = join(folder, match[1] + '.json');
-      if (statSync(file).size > budget) throw new Error();
-      const saved = JSON.parse(readFileSync(file, 'utf8'));
-      if (saved.app !== app || saved.id !== id) throw new Error();
-      row.files = saved.files;
-      budget -= saved.files.reduce((n, f) => n + f.data.length, 0);
+      row.files = load(match[1],row.role);
     } catch {
       row.text += '\n[部分附件未加载]';
     }

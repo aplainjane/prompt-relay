@@ -104,6 +104,13 @@ async function history(file, firstOnly=false, before=Infinity) {
   }
   return {messages,nextCursor:count>messages.length ? String(count-messages.length) : null,context};
 }
+// Pages begin with a question so that a turn is not split, unless the turn is very long.
+export function lastPage({messages,nextCursor,context}) {
+  let start=Math.max(0,messages.length-10);
+  const oldest=Math.max(0,messages.length-40);
+  while (start>oldest && messages[start].role!=='user') start--;
+  return {messages:messages.slice(start),nextCursor:start+Number(nextCursor || 0) ? String(start+Number(nextCursor || 0)) : null,context};
+}
 export async function list() {
   const sessions=[];
   for (const kind of folders.keys()) {
@@ -155,12 +162,13 @@ export async function rename(id,title) {
   } finally { db.close(); }
 }
 export async function read(id) {
-  return (await readPage(id)).messages;
+  const {kind,key}=identify(id);
+  return (await history(logPath(kind,key))).messages;
 }
 export async function readPage(id,cursor) {
   const {kind,key}=identify(id);
   if (cursor && !/^[1-9]\d{0,11}$/.test(cursor)) throw new Error('历史分页参数有误。');
-  return history(logPath(kind,key),false,cursor ? Number(cursor) : Infinity);
+  return lastPage(await history(logPath(kind,key),false,cursor ? Number(cursor) : Infinity));
 }
 function executable() {
   const binary = process.env.AGY_EXE || bundledBinary;

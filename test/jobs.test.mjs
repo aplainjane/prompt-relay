@@ -6,7 +6,7 @@ import { jobStore } from '../desktop/jobs.mjs';
 import {mkdtempSync,rmSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import { queuedTurns } from '../desktop/clients/antigravity.mjs';
+import { lastPage, queuedTurns } from '../desktop/clients/antigravity.mjs';
 
 test('Antigravity drains queued text in order on the returned CLI thread without repeating images',async()=>{
   const calls=[], ctrl=new AbortController();
@@ -176,4 +176,34 @@ test('stop is explicit and affects only its own job',async()=>{
   assert.equal(store.query({...a,action:'job'}).state,'stopped');
   assert.equal(store.query({...b,action:'job'}).state,'running');
   store.query({...b,action:'stop'});
+});
+test('a finished task that was opened or cleared stays dismissed everywhere, also after a restart',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'relay-seen-'));
+  t.after(()=>rmSync(dir,{recursive:true}));
+  const store=jobStore(dir);
+  const seen=from=>Object.fromEntries(from.query({action:'jobs',owner:'me'}).jobs.map(j=>[j.job,j.seen]));
+  const start=async(thread)=>{
+    const job=randomBytes(16).toString('hex');
+    store.start({job,app:'claude',owner:'me',text:'x'},async()=>({id:thread,text:'answer'}));
+    await setImmediate();
+    return job;
+  };
+  const [a1,a2,b,c]=[await start('a'),await start('a'),await start('b'),await start('c')];
+  assert.deepEqual(seen(store),{[a1]:false,[a2]:false,[b]:false,[c]:false});
+  store.query({action:'job',owner:'me',job:a2});
+  store.see({owner:'me',app:'claude',id:'b'});
+  store.see({owner:'other',app:'claude',id:'c'});
+  assert.deepEqual(seen(store),{[a1]:true,[a2]:true,[b]:true,[c]:false});
+  assert.deepEqual(seen(jobStore(dir)),{[a1]:true,[a2]:true,[b]:true,[c]:false});
+  const {version}=store.query({action:'jobs',owner:'me'}).jobs.find(j=>j.job===c);
+  assert.deepEqual(store.query({action:'job',owner:'me',job:c,version}),{unchanged:true});
+  assert.equal(seen(jobStore(dir))[c],true);
+});
+
+test('Antigravity pages start at a question and continue where the last one began',()=>{
+  const rows=Array.from({length:30},(_,i)=>({role:i%4?'assistant':'user',text:String(i)}));
+  const page=lastPage({messages:rows,nextCursor:'7'});
+  assert.equal(page.messages[0].text,'20');
+  assert.equal(page.nextCursor,'27');
+  assert.equal(lastPage({messages:rows.slice(0,8),nextCursor:null}).nextCursor,null);
 });

@@ -10,7 +10,7 @@ const limit = 6 * 1024 * 1024;
 
 // Only consume inline data from assistant content blocks, never resource URIs or tool inputs.
 export function replyFiles(blocks, files = [], max = limit) {
-  let left = Math.min(max,limit) - files.reduce((n, f) => n + Buffer.byteLength(f.data, 'base64'), 0);
+  let left = max - files.reduce((n, f) => n + Buffer.byteLength(f.data, 'base64'), 0);
   for (const block of blocks) {
     if (files.length >= 5 || left <= 0) break;
     if (!['image','imageGeneration','document','file','resource'].includes(block?.type)) continue;
